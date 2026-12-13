@@ -1,0 +1,737 @@
+'use strict';
+// Xanlıqlar tətbiqi — admin panel (brauzer) və APK (WebView) eyni koddur.
+
+// ── köməkçilər ──────────────────────────────────────────────────────────────
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24"><use href="#${n}"/></svg>`;
+const LOGO = '<svg viewBox="0 0 24 24" fill="#fff"><path d="M3 20h18L14 7l-3.2 5L8.5 8z"/></svg>';
+const num = n => {
+  const [a, b] = (Math.round((+n || 0) * 100) / 100).toFixed(2).split('.');
+  return a.replace(/\B(?=(\d{3})+$)/g, ' ') + (b === '00' ? '' : '.' + b);
+};
+const m = n => num(n) + ' ₼';
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const pd = s => { const [y, mo, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, mo - 1, d); };
+const addDays = (s, n) => { const d = pd(s); d.setDate(d.getDate() + n); return ymd(d); };
+const today = () => ymd(new Date());
+const DOW = ['Baz', 'B.e', 'Ç.a', 'Çər', 'C.a', 'Cüm', 'Şən'], MON = ['Yan', 'Fev', 'Mar', 'Apr', 'May', 'İyn', 'İyl', 'Avq', 'Sen', 'Okt', 'Noy', 'Dek'];
+const dlabel = s => { const d = pd(s); return `${d.getDate()} ${MON[d.getMonth()]}`; };
+const tlabel = iso => { const d = new Date(iso); return `${d.getDate()} ${MON[d.getMonth()]} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const daysAgo = iso => iso ? Math.floor((Date.now() - new Date(iso)) / 864e5) : null;
+const initials = n => String(n || '?').split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toLocaleUpperCase('az');
+const uuid = () => crypto.randomUUID();
+const mapUrl = c => c.address_url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.address || '')}`;
+const store = (k, v) => { try { localStorage[k] = JSON.stringify(v); } catch { /* yaddaş dolub — keşsiz davam */ } };
+const load = (k, d) => { try { return JSON.parse(localStorage[k]) ?? d; } catch { return d; } };
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+// ── vəziyyət ────────────────────────────────────────────────────────────────
+const S = { token: localStorage.token || '', boot: load('boot', null), tab: null, stack: [], outbox: load('outbox', []), done: load('done', {}) };
+const U = () => S.boot.user, P = () => S.boot.user.perms;
+const zn = id => (S.boot.zones.find(z => z.id === +id) || {}).name || 'Zonasız';
+const ROLE = { super: 'Super admin', seller: 'Satıcı', driver: 'Sürücü' };
+const PERM_LABEL = { customers: 'Müştəriləri görmək', customers_edit: 'Müştəri yaratmaq / dəyişmək', orders: 'Bütün sifarişlər (yarat, təyin et)', deliver: 'Çatdırma (öz sifarişləri)', payments: 'Ödəniş almaq', calls: 'Zəng mərkəzi', debts: 'Borclar', reports: 'İcmal və hesabatlar', gps: 'Canlı xəritə' };
+const ROLE_DEFAULTS = { seller: ['customers', 'customers_edit', 'orders', 'payments', 'calls', 'debts', 'gps'], driver: ['customers', 'deliver', 'payments', 'debts', 'gps'] };
+
+// ── API + offline növbə ─────────────────────────────────────────────────────
+async function http(method, path, body, raw) {
+  const headers = S.token ? { Authorization: 'Bearer ' + S.token } : {};
+  if (!raw && body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await fetch('api/' + path, { method, headers, body: raw ? body : body === undefined ? undefined : JSON.stringify(body) });
+  if (r.headers.get('content-type')?.startsWith('text/csv')) return r.blob();
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error(data.error || 'Xəta baş verdi'); e.status = r.status;
+    if (r.status === 401 && S.token && path !== 'login') { logoutLocal(); }
+    throw e;
+  }
+  return data;
+}
+const isNet = e => e instanceof TypeError; // fetch şəbəkə xətası
+// cache=true: cavab saxlanır, internet olmayanda son saxlanmış göstərilir
+async function get(path, cache = false) {
+  try {
+    const d = await http('GET', path);
+    if (cache) store('c:' + path, d);
+    return d;
+  } catch (e) {
+    const c = cache && isNet(e) ? load('c:' + path, null) : null;
+    if (c) { toast('İnternet yoxdur — son saxlanmış məlumat'); return c; }
+    throw e;
+  }
+}
+// queue=true: internet yoxdursa növbəyə yazılır, qoşulanda göndərilir (client_uuid təkrarın qarşısını alır)
+async function send(method, path, body, queue = false) {
+  try { return await http(method, path, body); } catch (e) {
+    if (!queue || !isNet(e)) throw e;
+    S.outbox.push({ method, path, body }); store('outbox', S.outbox);
+    toast('İnternet yoxdur — yadda saxlandı, qoşulanda göndəriləcək');
+    return { queued: true };
+  }
+}
+async function flush() {
+  if (S.flushing || !S.outbox.length || !S.token) return;
+  S.flushing = true;
+  try {
+    while (S.outbox.length) {
+      const it = S.outbox[0];
+      try { await http(it.method, it.path, it.body); } catch (e) {
+        if (isNet(e) || e.status === 401 || e.status >= 500) break;   // sonra yenidən cəhd; məlumat itmir
+        toast('Göndərilmədi: ' + e.message);                           // server rədd etdi (4xx) → növbədən çıxır
+      }
+      S.outbox.shift(); store('outbox', S.outbox);
+    }
+    if (!S.outbox.length) { S.done = {}; store('done', S.done); }
+  } finally { S.flushing = false; }
+}
+function logoutLocal() {
+  S.token = ''; localStorage.removeItem('token'); // növbə (outbox) silinmir
+  S.stack = []; views.login();
+}
+
+// ── naviqasiya ──────────────────────────────────────────────────────────────
+let acts = {}, timer = null;
+const views = {};
+function render() {
+  clearInterval(timer); timer = null;
+  const v = S.stack[S.stack.length - 1] || { name: S.tab };
+  Promise.resolve(views[v.name](v.arg)).catch(e => {
+    if (!S.token) return;
+    $('#app .body')?.insertAdjacentHTML('afterbegin', `<div class="empty">${esc(e.message)}</div>`);
+  });
+}
+function go(name, arg) { S.stack.push({ name, arg }); history.pushState({}, ''); render(); }
+function back() { if (S.stack.length) history.back(); }
+function setTab(name) { S.tab = name; S.stack = []; render(); }
+addEventListener('popstate', () => { S.stack.pop(); if (S.token && S.boot) render(); });
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.disabled) return;
+  const fn = acts[el.dataset.act];
+  if (fn) Promise.resolve(fn(el.dataset.arg, el)).catch(err => toast(err.message));
+});
+
+function tabs() {
+  const p = P(), t = [];
+  if (p.reports) t.push(['dash', 'İcmal', 'home']);
+  if (p.orders || p.deliver) t.push(['orders', 'Sifarişlər', p.reports ? 'box' : 'home']);
+  if (p.customers) t.push(['customers', 'Müştərilər', 'user']);
+  if (p.calls && !p.reports) t.push(['calls', 'Zəng', 'phone']);
+  if (p.deliver && !p.orders) t.push(['cash', 'Kassa', 'wallet']);
+  return [...t.slice(0, 4), ['more', 'Daha çox', 'menu']];
+}
+// Səhifə çərçivəsi. Kök tablarda alt naviqasiya, alt səhifələrdə "geri".
+function page({ title, body, foot = '', fab = '', a = {} }) {
+  const sub = S.stack.length > 0;
+  const sync = S.outbox.length ? `<button class="sync" data-act="sync">${ic('rotate', 'sm')}${S.outbox.length}</button>` : '<span style="width:38px"></span>';
+  $('#app').innerHTML = `
+    <div class="topbar">
+      ${sub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button><div class="brand"><span class="wm">${title}</span></div>`
+            : `<div class="brand"><span class="mark">${LOGO}</span><span class="wm">${title}</span></div>`}
+      ${sync}
+    </div>
+    <div class="body">${body}</div>
+    ${foot ? `<div class="foot">${foot}</div>` : ''}${fab}
+    ${sub ? '' : `<nav class="nav">${tabs().map(([id, label, icon]) => `<a data-act="tab" data-arg="${id}" class="${S.tab === id ? 'on' : ''}">${ic(icon)}${label}</a>`).join('')}</nav>`}`;
+  acts = { back, tab: setTab, sync: async () => { await flush(); render(); toast(S.outbox.length ? 'Hələ internet yoxdur' : 'Hamısı göndərildi'); }, ...a };
+}
+const loading = title => page({ title, body: '<div class="empty">Yüklənir…</div>' });
+const field = (icon, label, inner, extra = '', cls = '') => `<label class="field ${cls}"><span class="ic">${ic(icon, 'sm')}</span><div class="t"><small>${label}</small>${inner}</div>${extra}</label>`;
+const inp = (id, val = '', attrs = '') => `<input id="${id}" value="${esc(val)}" ${attrs}>`;
+const sel = (id, opts, val, first) => `<select id="${id}">${first != null ? `<option value="">${first}</option>` : ''}${opts.map(o => `<option value="${esc(o.id)}" ${String(o.id) === String(val ?? '') ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
+const val = id => $('#' + id).value.trim();
+const chev = ic('chev', 'sm').replace('class="i sm"', 'class="i sm" style="color:var(--faint)"');
+const zonesActive = () => S.boot.zones.filter(z => z.active);
+const lrow = (av, title, sub, right, act, arg, avStyle = '') => `<div class="lrow" ${act ? `data-act="${act}" data-arg="${esc(arg)}"` : ''}><span class="av" style="${avStyle}">${av}</span><div class="mn"><b>${esc(title)}</b><small>${esc(sub)}</small></div>${right}</div>`;
+async function busy(el, fn) { el.disabled = true; try { await fn(); } finally { el.disabled = false; } }
+
+// ── giriş ───────────────────────────────────────────────────────────────────
+views.login = () => {
+  $('#app').innerHTML = `
+    <form class="login" id="lf">
+      <div class="logo">${LOGO}</div>
+      <h2><b>Xanlıqlar</b></h2><p class="tl">Hesabınızla daxil olun</p>
+      <label class="inp">${ic('at', 'sm')}<input id="login" placeholder="Login" autocomplete="username" autocapitalize="none" required></label>
+      <label class="inp">${ic('lock', 'sm')}<input id="password" type="password" placeholder="Parol" autocomplete="current-password" required></label>
+      <div class="err" id="err"></div>
+      <button class="btn primary" id="lb">Daxil ol</button>
+      <div class="roleflags"><span class="rf">${ic('truck', 'sm')}Sürücü</span><span class="rf">${ic('user', 'sm')}Satıcı</span><span class="rf">${ic('shield', 'sm')}Super admin</span></div>
+    </form>`;
+  $('#lf').onsubmit = async e => {
+    e.preventDefault();
+    await busy($('#lb'), async () => {
+      try {
+        const r = await http('POST', 'login', { login: val('login'), password: $('#password').value });
+        S.token = r.token; localStorage.token = r.token;
+        await start();
+      } catch (err) { $('#err').textContent = isNet(err) ? 'İnternet bağlantısı yoxdur' : err.message; }
+    });
+  };
+};
+
+// ── sifarişlər ──────────────────────────────────────────────────────────────
+const OV = { day: today(), status: 'pending', driver: '', zone: '', rows: [] };
+const ostatus = o => S.done[o.id] && o.status === 'pending' ? 'completed' : o.status;
+const itemsText = o => (o.items || []).map(i => `${i.name} × ${i.qty}`).join(', ');
+const BADGE = { pending: '<span class="badge wait">Gözləyir</span>', completed: `<span class="badge done">Çatdı</span>`, cancelled: '<span class="badge cancel">Ləğv</span>' };
+const orderCard = o => `
+  <div class="card order" data-act="order" data-arg="${o.id}">
+    <div class="top"><div><div class="who">${esc(o.customer_name)} <span class="id num">· ${o.id}</span></div>
+      <div class="prod">${ic('drop', 'sm').replace('class="i sm"', 'class="i sm" style="color:var(--green)"')}${esc(itemsText(o))} · <b class="num">${m(o.total_amount)}</b></div></div>${BADGE[ostatus(o)]}</div>
+    <div class="route"><div class="stop"><span class="mk"></span>${esc(o.address || 'Ünvan yoxdur')}</div>
+      ${P().orders ? `<div class="stop" style="color:var(--muted);font-size:12px"><span class="mk" style="border-color:var(--line)"></span>${esc(o.driver_name || 'Sürücü təyin edilməyib')} · ${esc(zn(o.zone_id))}</div>` : ''}</div>
+  </div>`;
+views.orders = async () => {
+  const d = pd(OV.day), mon = addDays(OV.day, -((d.getDay() + 6) % 7)), sun = addDays(mon, 6);
+  if (!$('#app .days')) loading('Sifarişlər');
+  OV.rows = await get(`orders?from=${mon}&to=${sun}${OV.driver ? '&driver=' + OV.driver : ''}${OV.zone ? '&zone=' + OV.zone : ''}`, true);
+  const live = OV.rows.filter(o => ostatus(o) !== 'cancelled');
+  const dayRows = OV.rows.filter(o => o.plan_date === OV.day);
+  const cnt = st => dayRows.filter(o => ostatus(o) === st).length;
+  const shown = dayRows.filter(o => ostatus(o) === OV.status);
+  const dayLive = dayRows.filter(o => ostatus(o) !== 'cancelled');
+  page({
+    title: 'Sifarişlər',
+    body: `
+      <div class="card hello"><span class="ava">${ic(U().role === 'driver' ? 'truck' : 'user')}</span>
+        <div><b>Salam, ${esc(U().name)}</b><div class="sub">${esc(ROLE[U().role])}${U().zone_id ? ' · ' + esc(zn(U().zone_id)) : ''} · <b class="num" style="color:var(--green-ink)">${live.filter(o => o.plan_date === today()).length}</b> sifariş bu gün</div></div></div>
+      <div class="sec"><h2>Həftəlik plan</h2><span class="weeknav"><button data-act="week" data-arg="-7" aria-label="Əvvəlki həftə">‹</button><a>${dlabel(mon)} – ${dlabel(sun)}</a><button data-act="week" data-arg="7" aria-label="Növbəti həftə">›</button></span></div>
+      <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i); return `<div class="day ${day === OV.day ? 'on' : ''}" data-act="day" data-arg="${day}"><small>${DOW[pd(day).getDay()]}</small><div class="d num">${pd(day).getDate()}</div><span class="n num">${live.filter(o => o.plan_date === day).length}</span></div>`; }).join('')}</div>
+      <div class="tiles">
+        <div class="tile"><div class="lbl">${ic('box', 'sm')}Çatdırılan</div><div class="v num">${cnt('completed')}<span class="c">/${dayLive.length}</span></div></div>
+        <div class="tile"><div class="lbl">${ic('wallet', 'sm')}Yığılan</div><div class="v num">${num(dayRows.reduce((s, o) => s + o.paid, 0))} <span class="c">₼</span></div></div>
+      </div>
+      ${P().orders ? `<div class="filters" style="margin-top:12px">${sel('fdriver', S.boot.drivers, OV.driver, 'Bütün sürücülər')}${sel('fzone', zonesActive(), OV.zone, 'Bütün zonalar')}</div>` : ''}
+      <div class="chips">${[['pending', 'Gözləyən'], ['completed', 'Tamamlanmış'], ['cancelled', 'Ləğv']].map(([k, l]) => `<span class="chip ${OV.status === k ? 'on' : ''}" data-act="status" data-arg="${k}">${l} <span class="ct num">${cnt(k)}</span></span>`).join('')}</div>
+      ${shown.map(orderCard).join('') || '<div class="empty">Bu gün üçün sifariş yoxdur</div>'}`,
+    fab: `<button class="fab" data-act="new" aria-label="Yeni sifariş">${ic('plus')}</button>`,
+    a: {
+      day: v => { OV.day = v; render(); }, week: v => { OV.day = addDays(OV.day, +v); render(); },
+      status: v => { OV.status = v; render(); }, new: () => go('newOrder', {}),
+      order: id => go('order', OV.rows.find(o => o.id === +id)),
+    },
+  });
+  $('.day.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  if (P().orders) { $('#fdriver').onchange = e => { OV.driver = e.target.value; render(); }; $('#fzone').onchange = e => { OV.zone = e.target.value; render(); }; }
+};
+
+views.order = o => {
+  const st = ostatus(o), canisters = (o.items || []).filter(i => i.is_canister).reduce((s, i) => s + i.qty, 0);
+  const oldDebt = Math.max(0, st === 'pending' ? o.debt : o.debt - o.total_amount + o.paid);
+  const X = views.order.x = views.order.x?.id === o.id ? views.order.x : { id: o.id, returned: canisters, method: 'cash' };
+  const pending = st === 'pending';
+  page({
+    title: `Sifariş <b class="num">#${o.id}</b>`,
+    body: `
+      <div class="card"><div class="who" style="font-size:16px;font-weight:800">${esc(o.customer_name)}</div>
+        <div class="prod" style="margin:3px 0 12px;font-size:12.5px;color:var(--muted)">${esc(o.address || 'Ünvan yoxdur')}</div>
+        <div class="row2"><a class="btn ghost block" style="font-size:13.5px;padding:11px;text-decoration:none" href="tel:${esc(o.phone)}">${ic('phone', 'sm')}Zəng</a>
+          <a class="btn ghost block" style="font-size:13.5px;padding:11px;text-decoration:none" href="${esc(mapUrl(o))}" target="_blank" rel="noopener">${ic('map', 'sm')}Yol göstər</a></div></div>
+      <div class="card">
+        ${(o.items || []).map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('')}
+        ${pending && canisters ? `<div class="line"><span class="k">Boş bidon qaytarıldı</span><span class="stepper"><button data-act="ret" data-arg="-1">−</button><b class="num">${X.returned}</b><button data-act="ret" data-arg="1">+</button></span></div>` : ''}
+        ${oldDebt ? `<div class="line"><span class="k">Köhnə borc</span><span class="v debt num">+${m(oldDebt)}</span></div>` : ''}
+        <div class="total"><span class="k">${pending ? 'Ödəniləcək' : 'Sifariş məbləği'}</span><span class="v num">${m(pending ? o.total_amount + oldDebt : o.total_amount)}</span></div>
+        ${!pending && st !== 'cancelled' ? `<div class="line" style="border-top:1px dashed var(--line);margin-top:10px"><span class="k">Ödənilib</span><span class="v num">${m(o.paid)}</span></div>` : ''}
+      </div>
+      ${o.note ? `<div class="card"><div class="k" style="font-size:12px;color:var(--muted)">Qeyd</div>${esc(o.note)}</div>` : ''}
+      ${pending && (P().deliver || P().orders) ? `
+        <div class="eyebrow">ÖDƏNİŞ</div>
+        ${field('coin', 'Alınan məbləğ (₼)', inp('paid', o.total_amount, 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+        <div class="chips wrap" style="margin:0 1px 10px">
+          <span class="chip" data-act="amt" data-arg="${o.total_amount}">Sifariş: ${m(o.total_amount)}</span>
+          ${oldDebt ? `<span class="chip" data-act="amt" data-arg="${o.total_amount + oldDebt}">Borcla: ${m(o.total_amount + oldDebt)}</span>` : ''}
+          <span class="chip" data-act="amt" data-arg="0">Borc kimi yaz</span></div>
+        <div class="chips" style="margin:0 1px 4px">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<span class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}">${l}</span>`).join('')}</div>` : ''}
+      ${pending && P().orders ? `
+        <div class="eyebrow">İDARƏ</div>
+        ${field('truck', 'Sürücü', sel('odriver', S.boot.drivers, o.driver_id, 'Təyin edilməyib'), chev)}
+        ${field('cal', 'Plan günü', inp('odate', o.plan_date, 'type="date"'))}
+        <div class="row2"><button class="btn ghost" data-act="save">Dəyişikliyi saxla</button><button class="btn ghost" style="color:var(--red);border-color:#f3cfcb" data-act="cancel">Ləğv et</button></div>` : ''}
+      ${st === 'cancelled' && P().orders ? `<button class="btn ghost" data-act="reopen" style="margin-top:12px">Sifarişi bərpa et</button>` : ''}`,
+    foot: pending && (P().deliver || P().orders) ? `<button class="btn primary" style="box-shadow:none" data-act="deliver">${ic('check', 'sm')}Çatdırıldı</button>` : '',
+    a: {
+      ret: v => { const keep = $('#paid')?.value; X.returned = Math.max(0, X.returned + +v); render(); if (keep != null) $('#paid').value = keep; },
+      amt: v => { $('#paid').value = v; },
+      method: v => { const keep = $('#paid').value; X.method = v; render(); $('#paid').value = keep; },
+      deliver: (_, el) => busy(el, async () => {
+        const paid = parseFloat($('#paid').value || '0');
+        if (!(paid >= 0)) return toast('Məbləğ səhvdir');
+        const r = await send('POST', `orders/${o.id}/complete`, { paid, method: X.method, returned: X.returned, pay_uuid: uuid() }, true);
+        if (r.queued) { S.done[o.id] = 1; store('done', S.done); } else toast('Sifariş tamamlandı');
+        back();
+      }),
+      save: async () => { await send('PUT', `orders/${o.id}`, { driver_id: val('odriver') || null, plan_date: val('odate') }); toast('Saxlanıldı'); back(); },
+      cancel: async () => { if (confirm('Sifariş ləğv edilsin?')) { await send('PUT', `orders/${o.id}`, { status: 'cancelled' }); back(); } },
+      reopen: async () => { await send('PUT', `orders/${o.id}`, { status: 'pending' }); back(); },
+    },
+  });
+};
+
+views.newOrder = N => {
+  N.items ??= Object.fromEntries(S.boot.products.filter(p => p.active).map((p, i) => [p.id, i === 0 ? 1 : 0]));
+  N.date ??= today(); N.driver ??= ''; N.note ??= '';
+  const c = N.customer, prods = S.boot.products.filter(p => p.active);
+  const total = prods.reduce((s, p) => s + p.price * (N.items[p.id] || 0), 0);
+  const keep = () => { if ($('#ndate')) { N.date = val('ndate'); N.note = val('nnote'); if ($('#ndriver')) N.driver = val('ndriver'); if ($('#nzone')) N.zone = val('nzone'); } };
+  if (c && N.zone === undefined) N.zone = c.zone_id || '';
+  page({
+    title: 'Yeni sifariş',
+    body: `
+      <div class="eyebrow">MÜŞTƏRİ</div>
+      <div data-act="pick">${field('user', 'Müştəri', `<b>${c ? `${esc(c.name)} · ${c.id}` : 'Müştəri seçin'}</b>`, `<span class="tag">${c ? 'dəyiş' : 'seç'}</span>`)}</div>
+      ${c ? field('pin', 'Zona', sel('nzone', zonesActive(), N.zone, 'Zonasız'), c.zone_id && String(N.zone) === String(c.zone_id) ? '<span class="tag">avtomatik</span>' : chev, 'auto') : ''}
+      <div class="eyebrow">SİFARİŞ</div>
+      ${prods.map(p => field('drop', `${m(p.price)}`, `<b>${esc(p.name)}</b>`, `<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1">−</button><b class="num">${N.items[p.id] || 0}</b><button type="button" data-act="qty" data-arg="${p.id}:1">+</button></span>`)).join('')}
+      ${field('cal', 'Plan günü', inp('ndate', N.date, 'type="date"'))}
+      ${P().orders ? `<div class="eyebrow">SÜRÜCÜ</div>${field('truck', 'Sürücü', sel('ndriver', S.boot.drivers.map(d => ({ id: d.id, name: `${d.name} · ${zn(d.zone_id)}` })), N.driver, 'Avtomatik — zonaya görə'), N.driver ? chev : '<span class="tag">avtomatik</span>', N.driver ? '' : 'auto')}` : ''}
+      ${field('callout', 'Qeyd', inp('nnote', N.note, 'placeholder="İstəyə görə"'))}
+      <div class="total" style="padding:14px 2px 4px"><span class="k">Yekun</span><span class="v num">${m(total)}</span></div>`,
+    foot: `<button class="btn primary" style="box-shadow:none" data-act="create">${ic('check', 'sm')}${P().orders ? 'Yarat və sürücüyə göndər' : 'Sifarişi yarat'}</button>`,
+    a: {
+      pick: () => { keep(); go('pick', N); },
+      qty: v => { keep(); const [id, d] = v.split(':'); N.items[id] = Math.max(0, (N.items[id] || 0) + +d); render(); },
+      create: (_, el) => busy(el, async () => {
+        keep();
+        if (!c) return toast('Müştəri seçin');
+        const items = Object.entries(N.items).filter(([, q]) => q > 0).map(([product_id, qty]) => ({ product_id: +product_id, qty }));
+        if (!items.length) return toast('Məhsul sayı 0-dır');
+        const r = await send('POST', 'orders', { client_uuid: N.uuid ??= uuid(), customer_id: c.id, items, plan_date: N.date, zone_id: N.zone || null, driver_id: N.driver || null, note: N.note }, true);
+        if (!r.queued) toast(r.driver_name ? `Yaradıldı — sürücü: ${r.driver_name}` : (r.driver_id ? 'Sifariş yaradıldı' : 'Yaradıldı — bu zonada sürücü yoxdur, əl ilə təyin edin'));
+        back();
+      }),
+    },
+  });
+  if ($('#ndriver')) $('#ndriver').onchange = () => { keep(); render(); };
+};
+
+// Müştəri seçimi (yeni sifariş üçün)
+views.pick = N => {
+  page({ title: 'Müştəri seç', body: `<div class="search">${ic('search', 'sm')}<input id="pq" placeholder="Ad, telefon və ya nömrə" autofocus></div><div class="card" id="plist"><div class="empty">Axtarmaq üçün yazın</div></div>`,
+    a: { choose: id => { N.customer = views.pick.rows.find(c => c.id === +id); N.zone = undefined; back(); } } });
+  const search = async () => {
+    const { rows } = await get('customers?q=' + encodeURIComponent(val('pq')));
+    views.pick.rows = rows;
+    $('#plist').innerHTML = rows.map(c => lrow(esc(initials(c.name)), c.name, `${c.phone || ''} · ${zn(c.zone_id)}`, '', 'choose', c.id)).join('') || '<div class="empty">Tapılmadı</div>';
+  };
+  $('#pq').oninput = () => { clearTimeout(views.pick.t); views.pick.t = setTimeout(() => search().catch(e => toast(e.message)), 300); };
+  search().catch(() => {});
+};
+
+// ── müştərilər ──────────────────────────────────────────────────────────────
+const CV = { q: '', filter: '', zone: '', rows: [], counts: {} };
+const debtCell = d => d > 0 ? `<span class="rt debt num">${m(d)}</span>` : `<span class="rt num" style="color:var(--green-ink)">${m(Math.max(0, d))}</span>`;
+const custRow = c => lrow(esc(initials(c.name)), c.name, `${c.phone || 'telefon yoxdur'} · ${zn(c.zone_id)}`, debtCell(c.debt), 'cust', c.id);
+function fillCustomers() {
+  const el = $('#clist');
+  if (el) el.innerHTML = (CV.rows.map(custRow).join('') || '<div class="empty">Müştəri tapılmadı</div>') + (CV.end ? '' : `<button class="btn ghost" data-act="more" style="margin-top:10px">Daha çox</button>`);
+}
+async function loadCustomers(more) {
+  const r = await get(`customers?q=${encodeURIComponent(CV.q)}&filter=${CV.filter}&zone=${CV.zone}&offset=${more ? CV.rows.length : 0}`);
+  CV.rows = more ? CV.rows.concat(r.rows) : r.rows; CV.counts = r.counts; CV.end = r.rows.length < 50;
+  fillCustomers();
+}
+views.customers = async () => {
+  if (!$('#clist')) loading('Müştərilər');
+  await loadCustomers();
+  page({
+    title: 'Müştərilər',
+    body: `<div class="search">${ic('search', 'sm')}<input id="cq" placeholder="Ad və ya telefon axtar…" value="${esc(CV.q)}"></div>
+      <div class="chips" style="margin:0 1px 10px">${[['', 'Hamısı', CV.counts.total], ['debt', 'Borclu', CV.counts.debt], ['paid', 'Borcsuz', CV.counts.total - CV.counts.debt], ['inactive', 'Passiv', CV.counts.inactive]].map(([k, l, n]) => `<span class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}">${l} <span class="ct num">${n ?? ''}</span></span>`).join('')}</div>
+      ${U().role === 'driver' && U().zone_id ? '' : `<div class="filters" style="margin-bottom:10px">${sel('czone', zonesActive(), CV.zone, 'Bütün zonalar')}</div>`}
+      <div class="card" id="clist"></div>`,
+    fab: P().customers_edit ? `<button class="fab" style="${S.stack.length ? 'bottom:20px' : ''}" data-act="add" aria-label="Yeni müştəri">${ic('plus')}</button>` : '',
+    a: { filter: v => { CV.filter = v; render(); }, more: () => loadCustomers(true), add: () => go('custForm', null), cust: id => go('customer', +id) },
+  });
+  fillCustomers();
+  $('#cq').oninput = e => { CV.q = e.target.value.trim(); clearTimeout(CV.t); CV.t = setTimeout(() => loadCustomers().catch(er => toast(er.message)), 300); };
+  if ($('#czone')) $('#czone').onchange = e => { CV.zone = e.target.value; render(); };
+};
+
+views.customer = async id => {
+  loading('Müştəri');
+  const c = await get('customers/' + id);
+  const d = daysAgo(c.last_order_at);
+  page({
+    title: 'Müştəri',
+    body: `
+      <div class="card"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+          <div><div style="font-size:17px;font-weight:800;letter-spacing:-.015em">${esc(c.name)} <span class="num" style="color:var(--faint);font-weight:600">· ${c.id}</span></div>
+          <div style="font-size:12.5px;color:var(--muted);margin-top:3px">${esc(c.address || 'Ünvan yoxdur')}</div></div>
+          <span class="badge ${c.debt > 0 ? 'cancel' : 'done'}">${c.debt > 0 ? 'Borclu' : 'Borcsuz'}</span></div>
+        <div class="row2" style="margin-top:12px"><a class="btn ghost block" style="font-size:13.5px;padding:11px;text-decoration:none" href="tel:${esc(c.phone)}">${ic('phone', 'sm')}${esc(c.phone || 'Zəng')}</a>
+          <a class="btn ghost block" style="font-size:13.5px;padding:11px;text-decoration:none" href="${esc(mapUrl(c))}" target="_blank" rel="noopener">${ic('map', 'sm')}Xəritə</a></div></div>
+      <div class="statg" style="margin-top:11px">
+        <div class="st ${c.debt > 0 ? 'debt' : ''}"><div class="l">${ic('coin', 'sm')}Borc</div><div class="n num">${m(Math.max(0, c.debt))}</div></div>
+        <div class="st"><div class="l">${ic('drop', 'sm')}Bidon</div><div class="n num">${c.canister_count}</div></div>
+        <div class="st"><div class="l">${ic('pin', 'sm')}Zona</div><div class="n" style="font-size:16px">${esc(zn(c.zone_id))}</div></div>
+        <div class="st"><div class="l">${ic('clock', 'sm')}Son sifariş</div><div class="n" style="font-size:16px">${d == null ? '—' : d + ' gün əvvəl'}</div></div>
+      </div>
+      ${c.note ? `<div class="card" style="margin-top:11px"><small style="color:var(--muted)">Qeyd</small><div>${esc(c.note)}</div></div>` : ''}
+      <div class="row2" style="margin-top:12px">
+        ${P().orders || P().deliver ? `<button class="btn primary block" style="font-size:14px;padding:12px" data-act="order">${ic('plus', 'sm')}Sifariş</button>` : ''}
+        ${P().payments ? `<button class="btn ghost block" style="font-size:14px;padding:12px" data-act="pay">${ic('wallet', 'sm')}Ödəniş al</button>` : ''}
+        ${P().customers_edit ? `<button class="btn ghost block" style="font-size:14px;padding:12px" data-act="edit">Redaktə</button>` : ''}</div>
+      <div class="sec"><h2>Sifarişlər</h2></div>
+      <div class="card">${c.orders.map(o => lrow(ic('box', 'sm'), `#${o.id} · ${itemsText(o)}`, `${dlabel(o.plan_date)} · ${o.driver_name || 'sürücüsüz'}`, `<span class="rt num">${m(o.total_amount)}<br>${BADGE[o.status]}</span>`)).join('') || '<div class="empty">Sifariş yoxdur</div>'}</div>
+      <div class="sec"><h2>Ödənişlər</h2></div>
+      <div class="card">${c.payments.map(p => lrow('+', m(p.amount), `${tlabel(p.paid_at)} · ${p.method === 'cash' ? 'Nağd' : 'Köçürmə'} · ${p.staff_name || ''}`, '')).join('') || '<div class="empty">Ödəniş yoxdur</div>'}</div>`,
+    a: { order: () => go('newOrder', { customer: c }), pay: () => go('pay', c), edit: () => go('custForm', c) },
+  });
+};
+
+views.pay = c => {
+  const X = views.pay.x = views.pay.x?.id === c.id ? views.pay.x : { id: c.id, method: 'cash', uuid: uuid() };
+  page({
+    title: 'Ödəniş al',
+    body: `<div class="card hello"><span class="ava">${ic('user')}</span><div><b>${esc(c.name)}</b><div class="sub">Borc: <b class="num ${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</b></div></div></div>
+      <div class="eyebrow">ÖDƏNİŞ</div>
+      ${field('coin', 'Məbləğ (₼)', inp('pamount', c.debt > 0 ? c.debt : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+      <div class="chips" style="margin:0 1px 10px">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<span class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}">${l}</span>`).join('')}</div>
+      ${field('callout', 'Qeyd', inp('pnote', '', 'placeholder="İstəyə görə"'))}`,
+    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}Ödənişi yaz</button>`,
+    a: {
+      method: v => { const a = $('#pamount').value, n = $('#pnote').value; X.method = v; render(); $('#pamount').value = a; $('#pnote').value = n; },
+      save: (_, el) => busy(el, async () => {
+        const amount = parseFloat(val('pamount'));
+        if (!(amount > 0)) return toast('Məbləğ daxil edin');
+        const r = await send('POST', 'payments', { client_uuid: X.uuid, customer_id: c.id, amount, method: X.method, note: val('pnote') }, true);
+        views.pay.x = null; if (!r.queued) toast('Ödəniş yazıldı'); back();
+      }),
+    },
+  });
+};
+
+views.custForm = c => {
+  page({
+    title: c ? 'Müştərini redaktə et' : 'Yeni müştəri',
+    body: `<div class="eyebrow">MƏLUMAT</div>
+      ${field('user', 'Ad, soyad', inp('fname', c?.name, 'required'))}
+      ${field('phone', 'Telefon', inp('fphone', c?.phone, 'type="tel" inputmode="tel"'))}
+      ${field('pin', 'Ünvan', inp('faddr', c?.address))}
+      ${field('map', 'Xəritə keçidi', inp('furl', c?.address_url, 'placeholder="Google Maps linki (istəyə görə)"'))}
+      ${field('pin', 'Zona', sel('fzone', zonesActive(), c?.zone_id, 'Avtomatik — ünvandan'), chev, 'auto')}
+      ${field('drop', 'Bidon sayı', inp('fcan', c?.canister_count ?? 0, 'type="number" inputmode="numeric" min="0"'))}
+      ${c ? '' : field('coin', 'Açılış borcu (₼)', inp('fdebt', 0, 'type="number" inputmode="decimal" step="0.01"'))}
+      ${field('callout', 'Qeyd', inp('fnote', c?.note))}
+      ${c ? `<button class="btn ghost" style="margin-top:8px;color:var(--red);border-color:#f3cfcb" data-act="del">Müştərini sil</button>` : ''}`,
+    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
+    a: {
+      save: (_, el) => busy(el, async () => {
+        const body = { name: val('fname'), phone: val('fphone'), address: val('faddr'), address_url: val('furl'), zone_id: val('fzone') || null, canister_count: val('fcan'), note: val('fnote'), opening_debt: c ? undefined : val('fdebt') };
+        if (!body.name) return toast('Ad boş ola bilməz');
+        await send(c ? 'PUT' : 'POST', c ? 'customers/' + c.id : 'customers', body);
+        toast('Saxlanıldı'); back();
+      }),
+      del: async () => { if (confirm('Müştəri silinsin?')) { await send('DELETE', 'customers/' + c.id); history.go(-2); S.stack.pop(); } },
+    },
+  });
+};
+
+// ── zəng mərkəzi ────────────────────────────────────────────────────────────
+const RESULTS = ['Sifariş verəcək', 'Fikirləşəcək', 'Sonra zəng', 'İmtina', 'Nömrə səhvdir', 'Bidon qaytaracaq', 'Digər'];
+const CL = { skip: 0, talked: null, result: '' };
+views.calls = async () => {
+  if (!$('#cnote')) loading('Zəng mərkəzi');
+  const r = await get('calls/next?skip=' + CL.skip), c = r.customer, d = c && daysAgo(c.last_order_at);
+  const note = $('#cnote')?.value || '';
+  page({
+    title: 'Zəng mərkəzi',
+    body: `<div class="card hello"><span class="ava">${ic('callout')}</span><div style="flex:1"><b>Bu gün zənglər</b><div class="sub"><b class="num" style="color:var(--green-ink)">${r.today}</b> / ${r.limit} limit</div><div class="prog"><i style="width:${Math.min(100, r.today / r.limit * 100)}%"></i></div></div></div>
+      ${!c ? '<div class="empty">Zəng ediləcək passiv müştəri qalmayıb</div>' : `
+      <div class="eyebrow">ZƏNG EDİLƏCƏK</div>
+      <div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><div><div style="font-weight:800;font-size:15px">${esc(c.name)}</div><div style="font-size:12.5px;color:var(--muted)">${esc(c.phone)} · ${esc(zn(c.zone_id))}</div></div><span class="badge wait">${d == null ? 'sifarişsiz' : d + ' gün passiv'}</span></div>
+        <div style="display:flex;gap:16px;margin:10px 0 12px;font-size:12.5px;color:var(--muted)"><span>Bidon: <b class="num" style="color:var(--ink)">${c.canister_count}</b></span><span>Borc: <b class="num ${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</b></span></div>
+        <div class="row2"><a class="btn primary block" style="padding:11px;font-size:14px;text-decoration:none" href="tel:${esc(c.phone)}">${ic('phone', 'sm')}Zəng et</a><button class="btn ghost block" style="padding:11px;font-size:14px" data-act="skip">Keç</button></div></div>
+      <div class="chips" style="margin:14px 1px 4px">${[[1, 'Danışıldı'], [0, 'Danışılmadı']].map(([k, l]) => `<span class="chip ${CL.talked === k ? 'on' : ''}" data-act="talked" data-arg="${k}">${l}</span>`).join('')}</div>
+      <div class="eyebrow">NƏTİCƏ</div>
+      <div class="chips wrap" style="margin:0 1px 10px">${RESULTS.map(x => `<span class="chip ${CL.result === x ? 'on' : ''}" data-act="result" data-arg="${x}">${x}</span>`).join('')}</div>
+      ${field('callout', 'Qeyd', inp('cnote', note, 'placeholder="Qısa qeyd"'))}
+      <div class="row2"><button class="btn primary" data-act="save">Yadda saxla · növbəti</button>${P().orders ? `<button class="btn ghost" data-act="order">Sifariş yarat</button>` : ''}</div>`}`,
+    a: {
+      skip: () => { CL.skip++; CL.talked = null; CL.result = ''; render(); },
+      talked: v => { CL.talked = +v; render(); }, result: v => { CL.result = v; render(); },
+      order: () => go('newOrder', { customer: c }),
+      save: (_, el) => busy(el, async () => {
+        if (CL.talked == null) return toast('Danışıldı / danışılmadı seçin');
+        await send('POST', 'calls', { customer_id: c.id, talked: !!CL.talked, result: CL.result, note: val('cnote') });
+        CL.talked = null; CL.result = ''; $('#cnote').value = ''; render();
+      }),
+    },
+  });
+};
+
+// ── borclar ─────────────────────────────────────────────────────────────────
+const DV = { zone: '' };
+views.debts = async () => {
+  loading('Borclar');
+  const r = await get('debts?zone=' + DV.zone);
+  page({
+    title: 'Borclar',
+    body: `<div class="card herodebt"><div style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:7px"><span style="color:var(--red)">${ic('alert', 'sm')}</span>Ümumi borc</div>
+        <div class="num debt" style="font-size:30px;letter-spacing:-.03em;margin-top:6px">${m(r.total)}</div><div style="font-size:12.5px;color:var(--muted);margin-top:4px"><b class="num" style="color:var(--ink)">${r.count}</b> borclu müştəri</div></div>
+      ${U().role === 'driver' && U().zone_id ? '' : `<div class="filters" style="margin:12px 1px">${sel('dzone', zonesActive(), DV.zone, 'Bütün zonalar')}</div>`}
+      <div class="card" style="margin-top:12px">${r.rows.map(c => { const d = daysAgo(c.last_order_at); return lrow(d ?? '—', c.name, `${zn(c.zone_id)}${d == null ? '' : ' · son sifariş ' + d + ' gün əvvəl'}`, `<span class="rt debt num">${m(c.debt)}</span>`, 'cust', c.id, 'background:var(--red-wash);color:var(--red);font-size:12px'); }).join('') || '<div class="empty">Borclu müştəri yoxdur</div>'}</div>`,
+    a: { cust: id => go('customer', +id) },
+  });
+  if ($('#dzone')) $('#dzone').onchange = e => { DV.zone = e.target.value; render(); };
+};
+
+// ── kassa və xərc ───────────────────────────────────────────────────────────
+const KV = { staff: '' };
+views.cash = async () => {
+  loading('Kassa hesabatı');
+  const r = await get('cash' + (KV.staff ? '?staff=' + KV.staff : ''), true);
+  page({
+    title: 'Kassa hesabatı',
+    body: `${U().role === 'super' ? `<div class="filters" style="margin-bottom:10px">${sel('kstaff', S.boot.drivers, KV.staff, 'Mənim kassam')}</div>` : ''}
+      <div class="card hero"><div style="font-size:12.5px;opacity:.85;display:flex;align-items:center;gap:7px">${ic('wallet', 'sm')}Cibdə olan pul</div>
+        <div class="num big">${m(r.balance)}</div><div class="meta"><span>Bu gün yığılan <b class="num">${m(r.collected_today)}</b></span><span>Xərc <b class="num">${m(r.spent_today)}</b></span></div></div>
+      ${KV.staff ? '' : `<div class="row2" style="margin-top:12px"><button class="btn ghost" style="font-size:14px;padding:12px" data-act="expense">${ic('plus', 'sm')}Xərc əlavə et</button><button class="btn ghost" style="font-size:14px;padding:12px" data-act="hand">${ic('wallet', 'sm')}Təhvil ver</button></div>`}
+      <div class="sec"><h2>Hərəkətlər</h2></div>
+      <div class="card">${r.moves.map(x => x.kind === 'in'
+        ? lrow('+', `${x.title} — ödəniş`, `${x.sub === 'cash' ? 'Nağd' : 'Köçürmə'} · ${tlabel(x.at)}`, `<span class="rt num" style="color:var(--green-ink)">+${m(x.amount)}</span>`)
+        : lrow('−', x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, `${x.sub ? x.sub + ' · ' : ''}${tlabel(x.at)}`, `<span class="rt debt num">−${m(x.amount)}</span>`, '', '', 'background:var(--red-wash);color:var(--red)')).join('') || '<div class="empty">Hərəkət yoxdur</div>'}</div>`,
+    a: { expense: () => go('expense', {}), hand: () => go('expense', { hand: true, balance: r.balance }) },
+  });
+  if ($('#kstaff')) $('#kstaff').onchange = e => { KV.staff = e.target.value; render(); };
+};
+const EXP_CATS = ['Yanacaq', 'Təmir', 'Yemək', 'Cərimə', 'Daşınma', 'Digər'];
+views.expense = X => {
+  X.cat ??= X.hand ? 'təhvil' : EXP_CATS[0]; X.uuid ??= uuid();
+  page({
+    title: X.hand ? 'Şirkətə təhvil ver' : 'Xərc əlavə et',
+    body: `<div class="eyebrow">KASSA ƏMƏLİYYATI</div>
+      ${X.hand ? '' : `<div class="chips wrap" style="margin:0 1px 12px">${EXP_CATS.map(c => `<span class="chip ${X.cat === c ? 'on' : ''}" data-act="cat" data-arg="${c}">${c}</span>`).join('')}</div>`}
+      ${field('coin', 'Məbləğ (₼)', inp('eamount', X.hand && X.balance > 0 ? X.balance : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+      ${field('callout', 'Qeyd', inp('enote', '', 'placeholder="İstəyə görə"'))}`,
+    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
+    a: {
+      cat: v => { const a = $('#eamount').value, n = $('#enote').value; X.cat = v; render(); $('#eamount').value = a; $('#enote').value = n; },
+      save: (_, el) => busy(el, async () => {
+        const amount = parseFloat(val('eamount'));
+        if (!(amount > 0)) return toast('Məbləğ daxil edin');
+        const r = await send('POST', 'expenses', { client_uuid: X.uuid, category: X.cat, amount, note: val('enote') }, true);
+        if (!r.queued) toast('Yazıldı'); back();
+      }),
+    },
+  });
+};
+
+// ── icmal və hesabatlar ─────────────────────────────────────────────────────
+const bars = (series, labels = true) => { const max = Math.max(1, ...series.map(s => s.sales)); return `<div class="bars" style="${labels ? 'margin-bottom:20px' : 'gap:3px'}">${series.map(s => `<div class="b ${s.day === today() ? 'on' : ''}" title="${dlabel(s.day)}: ${m(s.sales)}"><i style="height:${Math.round(s.sales / max * 100)}%"></i>${labels ? `<span>${DOW[pd(s.day).getDay()]}</span>` : ''}</div>`).join('')}</div>`; };
+views.dash = async () => {
+  if (!$('#app .statg')) loading('İcmal');
+  const r = await get('dashboard', true), t = pd(today());
+  page({
+    title: 'İcmal',
+    body: `<div style="font-size:12.5px;color:var(--muted);margin:4px 2px 12px">${DOW[t.getDay()]}, ${dlabel(today())}</div>
+      <div class="statg">
+        <div class="st"><div class="l">${ic('box', 'sm')}Sifariş</div><div class="n num">${r.orders}</div></div>
+        <div class="st accent"><div class="l">${ic('check', 'sm')}Çatdırılan</div><div class="n num">${r.completed}</div></div>
+        <div class="st"><div class="l">${ic('coin', 'sm')}Bu gün yığılan</div><div class="n num">${m(r.revenue)}</div></div>
+        <div class="st debt" data-act="debts"><div class="l">${ic('alert', 'sm')}Ümumi borc</div><div class="n num">${m(r.debt)}</div></div>
+      </div>
+      <div class="sec"><h2>Son 7 gün — satış</h2><a data-act="reports">Hesabatlar</a></div><div class="card">${bars(r.week)}</div>
+      <div class="sec"><h2>Sürücülər — bu gün</h2><a data-act="gps">Canlı xəritə</a></div>
+      <div class="card">${r.drivers.map(d => lrow(ic('truck', 'sm'), d.name, zn(d.zone_id), `<span class="rt num" style="color:var(--green-ink)">${d.done}/${d.total}</span>`)).join('') || '<div class="empty">Sürücü yoxdur — "Daha çox → İşçilər"dən əlavə edin</div>'}</div>`,
+    a: { reports: () => go('reports'), gps: () => go('gps'), debts: () => go('debts') },
+  });
+};
+const RV = { period: 'week' };
+views.reports = async () => {
+  loading('Hesabatlar');
+  const r = await get('reports?period=' + RV.period);
+  const list = (rows, unit) => rows.map(x => lrow(esc(initials(x.name)), x.name, `${x.orders} ${unit}`, `<span class="rt num" style="color:var(--green-ink)">${m(x.sales)}</span>`)).join('') || '<div class="empty">Məlumat yoxdur</div>';
+  page({
+    title: 'Hesabatlar',
+    body: `<div class="chips" style="margin:2px 1px 14px">${[['day', 'Gün'], ['week', 'Həftə'], ['month', 'Ay'], ['year', 'İl']].map(([k, l]) => `<span class="chip ${RV.period === k ? 'on' : ''}" data-act="period" data-arg="${k}">${l}</span>`).join('')}</div>
+      <div class="card"><div style="font-size:12.5px;color:var(--muted)">Satış</div><div class="num" style="font-size:28px;font-weight:800;letter-spacing:-.03em;margin:4px 0 2px">${m(r.sales)}</div>
+        <div style="font-size:12px;color:var(--muted)"><b class="num">${r.orders}</b> sifariş</div>${r.series.length > 1 ? bars(r.series, r.series.length <= 7) : ''}</div>
+      <div class="statg" style="margin-top:11px"><div class="st"><div class="l">${ic('wallet', 'sm')}Yığılan</div><div class="n num">${m(r.collected)}</div></div><div class="st debt"><div class="l">${ic('coin', 'sm')}Xərc</div><div class="n num">${m(r.expenses)}</div></div></div>
+      <div class="sec"><h2>Sürücü üzrə</h2></div><div class="card">${list(r.byDriver, 'sifariş')}</div>
+      <div class="sec"><h2>Zona üzrə</h2></div><div class="card">${list(r.byZone, 'sifariş')}</div>
+      <div class="sec"><h2>Məhsul üzrə</h2></div><div class="card">${list(r.byProduct, 'ədəd')}</div>
+      <button class="btn ghost" style="margin-top:12px" data-act="csv">${ic('dl', 'sm')}Excel üçün ixrac et (CSV)</button>`,
+    a: {
+      period: v => { RV.period = v; render(); },
+      csv: async () => { const b = await http('GET', `reports?period=${RV.period}&format=csv`); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `xanliqlar-hesabat-${today()}.csv`; a.click(); },
+    },
+  });
+};
+
+// ── canlı xəritə (Wialon) ───────────────────────────────────────────────────
+const GV = { sel: null };
+views.gps = async () => {
+  if (!$('#gpsbox')) loading('Canlı xəritə');
+  const r = await get('gps');
+  const u = r.units.find(x => x.id === GV.sel) || r.units.find(x => x.lat) || null;
+  const frame = u && u.lat ? `https://www.openstreetmap.org/export/embed.html?bbox=${u.lon - 0.012},${u.lat - 0.007},${u.lon + 0.012},${u.lat + 0.007}&layer=mapnik&marker=${u.lat},${u.lon}` : '';
+  const prev = $('#gpsmap');
+  page({
+    title: 'Canlı xəritə',
+    body: `<div id="gpsbox">${!r.configured ? '<div class="empty">Wialon tokeni serverdə qurulmayıb.<br>Server .env faylına WIALON_TOKEN əlavə edilməlidir.</div>' : `
+      ${frame ? `<iframe class="mapframe" id="gpsmap" src="${frame}" title="Xəritə" loading="lazy"></iframe>` : '<div class="empty">Yer məlumatı yoxdur</div>'}
+      <div class="sec"><h2>Maşınlar</h2><a>${r.units.length} ədəd · Wialon</a></div>
+      <div class="card">${r.units.map(x => lrow(ic('truck', 'sm'), x.staff_name || x.name, `${x.staff_name ? x.name + ' · ' : ''}${x.zone_id ? zn(x.zone_id) + ' · ' : ''}${x.time ? tlabel(x.time * 1000) : 'siqnal yoxdur'}`,
+        `<span class="badge ${x.speed > 3 ? 'done' : 'wait'}">${x.speed > 3 ? x.speed + ' km/s' : 'dayanıb'}</span>`, 'unit', x.id, u && x.id === u.id ? 'background:var(--green);color:#fff' : '')).join('') || '<div class="empty">Maşın tapılmadı</div>'}</div>
+      ${u && u.lat ? `<a class="btn ghost" style="margin-top:12px;text-decoration:none" href="https://www.google.com/maps/search/?api=1&query=${u.lat},${u.lon}" target="_blank" rel="noopener">${ic('map', 'sm')}Google Maps-də aç</a>` : ''}`}</div>`,
+    a: { unit: id => { GV.sel = id; render(); } },
+  });
+  if (prev && prev.src === $('#gpsmap')?.src) $('#gpsmap').replaceWith(prev); // yer dəyişməyibsə xəritə yenidən yüklənmir
+  if (r.configured) timer = setInterval(() => views.gps().catch(() => {}), 20000);
+};
+
+// ── daha çox, idarəetmə ─────────────────────────────────────────────────────
+views.more = () => {
+  const p = P(), items = [];
+  if (p.debts) items.push(['debts', 'alert', 'Borclar', 'Borclu müştərilər və məbləğlər']);
+  if (p.calls) items.push(['calls', 'phone', 'Zəng mərkəzi', 'Passiv müştərilərə zəng']);
+  if (p.gps) items.push(['gps', 'map', 'Canlı xəritə', 'Maşınların yeri (Wialon)']);
+  items.push(['cash', 'wallet', 'Kassa', 'Cibdə olan pul, xərclər']);
+  if (p.reports) items.push(['reports', 'chart', 'Hesabatlar', 'Satış, sürücü və zona üzrə']);
+  if (p.admin) items.push(['staff', 'shield', 'İşçilər', 'Sürücü və satıcı hesabları, icazələr'], ['zones', 'pin', 'Zonalar', 'Rayonlar və ərazilər'], ['products', 'drop', 'Məhsullar', 'Məhsul və qiymətlər']);
+  items.push(['settings', 'gear', 'Ayarlar', 'Parametrlər və tətbiq yeniləməsi']);
+  page({
+    title: 'Daha çox',
+    body: `<div class="card hello"><span class="ava">${ic(U().role === 'driver' ? 'truck' : U().role === 'super' ? 'shield' : 'user')}</span><div><b>${esc(U().name)}</b><div class="sub">${ROLE[U().role]} · ${esc(U().login)}</div></div></div>
+      <div class="card" style="margin-top:11px">${items.map(([id, icon, t, s]) => lrow(ic(icon, 'sm'), t, s, '', 'open', id)).join('')}</div>
+      <button class="btn ghost" style="margin-top:14px;color:var(--red);border-color:#f3cfcb" data-act="logout">Çıxış</button>`,
+    a: { open: id => go(id), logout: async () => { if (S.outbox.length && !confirm(`${S.outbox.length} göndərilməmiş əməliyyat var. Çıxsanız, yenidən daxil olanda göndəriləcək. Davam edilsin?`)) return; await http('POST', 'logout').catch(() => {}); logoutLocal(); } },
+  });
+};
+
+views.staff = async () => {
+  loading('İşçilər');
+  const rows = views.staff.rows = await get('staff');
+  page({
+    title: 'İşçilər',
+    body: `<div class="card">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'super' ? 'shield' : 'user', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${s.zone_id ? ' · ' + zn(s.zone_id) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', 'edit', s.id)).join('')}</div>`,
+    fab: `<button class="fab" style="bottom:20px" data-act="add" aria-label="Yeni işçi">${ic('plus')}</button>`,
+    a: { add: () => go('staffForm', { role: 'seller', permissions: {}, active: true }), edit: id => go('staffForm', { ...rows.find(s => s.id === id) }) },
+  });
+};
+views.staffForm = s => {
+  const keep = () => { if ($('#sname')) Object.assign(s, { name: val('sname'), login: val('slogin'), password: $('#spass').value, phone: val('sphone'), zone_id: val('szone'), wialon_unit_id: val('swialon') }); document.querySelectorAll('[data-perm]').forEach(c => { s.permissions[c.dataset.perm] = c.checked; }); };
+  const has = p => p in s.permissions ? s.permissions[p] : (ROLE_DEFAULTS[s.role] || []).includes(p);
+  page({
+    title: s.id ? 'İşçini redaktə et' : 'Yeni işçi',
+    body: `<div class="eyebrow">MƏLUMAT</div>
+      ${field('user', 'Ad, soyad', inp('sname', s.name))}
+      ${field('at', 'Giriş (login)', inp('slogin', s.login, 'autocapitalize="none" autocomplete="off"'))}
+      ${field('lock', s.id ? 'Yeni parol (dəyişmək üçün)' : 'Parol (ən azı 6 simvol)', inp('spass', s.password, 'type="text" autocomplete="off"'))}
+      ${field('phone', 'Telefon', inp('sphone', s.phone, 'type="tel"'))}
+      <div class="eyebrow">ROL</div>
+      <div class="chips" style="margin:0 1px 12px">${[['driver', 'truck', 'Sürücü'], ['seller', 'user', 'Satıcı'], ['super', 'shield', 'Super admin']].map(([k, i, l]) => `<span class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}">${l}</span>`).join('')}</div>
+      ${field('pin', 'Əsas zona', sel('szone', zonesActive(), s.zone_id, 'Zonasız'), chev)}
+      ${field('map', 'Wialon maşın adı və ya ID', inp('swialon', s.wialon_unit_id, 'placeholder="Canlı xəritə üçün"'))}
+      ${s.role === 'super' ? '<div class="empty" style="padding:14px">Super admin bütün icazələrə malikdir</div>' : `<div class="eyebrow">İCAZƏLƏR</div><div class="card">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
+      <label class="check" style="margin:10px 4px"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label>`,
+    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}${s.id ? 'Yadda saxla' : 'İşçini yarat'}</button>`,
+    a: {
+      role: v => { keep(); s.role = v; s.permissions = {}; render(); },
+      save: (_, el) => busy(el, async () => {
+        keep();
+        const body = { ...s, active: $('#sactive').checked, zone_id: s.zone_id || null, permissions: s.role === 'super' ? {} : s.permissions };
+        if (!body.name || !body.login) return toast('Ad və login boş ola bilməz');
+        if (!s.id && (body.password || '').length < 6) return toast('Parol ən azı 6 simvol olmalıdır');
+        await send(s.id ? 'PUT' : 'POST', s.id ? 'staff/' + s.id : 'staff', body);
+        S.boot = await get('bootstrap', true); toast('Saxlanıldı'); back();
+      }),
+    },
+  });
+};
+
+views.zones = () => {
+  page({
+    title: 'Zonalar',
+    body: `<div class="card">${S.boot.zones.map(z => lrow(ic('pin', 'sm'), z.name, z.active ? 'Aktiv' : 'Deaktiv', `<span class="tag" data-act="toggle" data-arg="${z.id}">${z.active ? 'söndür' : 'aktiv et'}</span>`, 'rename', z.id)).join('')}</div>`,
+    fab: `<button class="fab" style="bottom:20px" data-act="add" aria-label="Yeni zona">${ic('plus')}</button>`,
+    a: {
+      add: async () => { const name = prompt('Yeni zonanın adı:'); if (name?.trim()) { await send('POST', 'zones', { name }); await reboot(); } },
+      rename: async id => { const z = S.boot.zones.find(z => z.id === +id), name = prompt('Zonanın adı:', z.name); if (name?.trim() && name !== z.name) { await send('PUT', 'zones/' + id, { name, active: z.active }); await reboot(); } },
+      toggle: async (id, el) => { el.dataset.act = ''; const z = S.boot.zones.find(z => z.id === +id); await send('PUT', 'zones/' + id, { name: z.name, active: !z.active }); await reboot(); },
+    },
+  });
+};
+async function reboot() { S.boot = await get('bootstrap', true); render(); }
+
+views.products = () => {
+  page({
+    title: 'Məhsullar',
+    body: `<div class="card">${S.boot.products.map(p => lrow(ic('drop', 'sm'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id)).join('')}</div>`,
+    fab: `<button class="fab" style="bottom:20px" data-act="add" aria-label="Yeni məhsul">${ic('plus')}</button>`,
+    a: { add: () => go('productForm', { is_canister: true, active: true }), edit: id => go('productForm', { ...S.boot.products.find(p => p.id === +id) }) },
+  });
+};
+views.productForm = p => {
+  page({
+    title: p.id ? 'Məhsulu redaktə et' : 'Yeni məhsul',
+    body: `${field('drop', 'Ad', inp('pname', p.name))}${field('coin', 'Qiymət (₼)', inp('pprice', p.price ?? '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+      <label class="check" style="margin:4px"><input type="checkbox" id="pcan" ${p.is_canister ? 'checked' : ''}>Bidonlu məhsul (müştərinin bidon sayına təsir edir)</label>
+      <label class="check" style="margin:4px"><input type="checkbox" id="pact" ${p.active ? 'checked' : ''}>Aktivdir</label>`,
+    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
+    a: { save: (_, el) => busy(el, async () => { await send(p.id ? 'PUT' : 'POST', p.id ? 'products/' + p.id : 'products', { name: val('pname'), price: val('pprice'), is_canister: $('#pcan').checked, active: $('#pact').checked }); S.boot = await get('bootstrap', true); toast('Saxlanıldı'); back(); }) },
+  });
+};
+
+// ── ayarlar + tətbiq yeniləməsi ─────────────────────────────────────────────
+const shell = () => window.XanApp ? { code: XanApp.versionCode(), name: XanApp.versionName() } : null;
+views.settings = async () => {
+  loading('Ayarlar');
+  const rel = await get('app/version', true).catch(() => S.boot.release || {}), sh = shell(), st = S.boot.settings;
+  const newer = rel.versionCode && sh && rel.versionCode > sh.code;
+  page({
+    title: 'Ayarlar',
+    body: `${P().admin ? `<div class="eyebrow">PARAMETRLƏR</div>
+      ${field('drop', 'Bidon dəyəri (₼)', inp('s_canister_price', st.canister_price, 'type="number" inputmode="decimal" min="0"'))}
+      ${field('phone', 'Günlük zəng limiti', inp('s_daily_call_limit', st.daily_call_limit, 'type="number" inputmode="numeric" min="0"'))}
+      ${field('clock', 'Passiv müştəri müddəti (gün)', inp('s_inactive_days', st.inactive_days, 'type="number" inputmode="numeric" min="1"'))}
+      <button class="btn ghost" data-act="saveSettings">Parametrləri saxla</button>
+      <div style="font-size:12px;color:var(--faint);margin:8px 4px">Məhsul qiymətləri: Daha çox → Məhsullar. Zonalar: Daha çox → Zonalar.</div>` : ''}
+      <div class="eyebrow">TƏTBİQ YENİLƏMƏSİ</div>
+      ${newer ? `<div class="card" style="border-color:var(--green-line);background:linear-gradient(135deg,var(--green-wash),#f4faf7)">
+          <div style="display:flex;align-items:center;gap:11px"><span style="width:42px;height:42px;border-radius:12px;background:var(--green);color:#fff;display:flex;align-items:center;justify-content:center;flex:none">${ic('dl')}</span>
+            <div><b style="font-size:14.5px">Yeni versiya hazırdır</b><div style="font-size:12.5px;color:var(--muted);margin-top:2px">v${esc(sh.name)} → <b class="num" style="color:var(--green-ink)">v${esc(rel.version)}</b> · xanliqlar.az</div></div></div>
+          ${rel.notes ? `<div style="font-size:12px;color:var(--muted);margin:10px 0 0;white-space:pre-line">${esc(rel.notes)}</div>` : ''}
+          <a class="btn primary" style="box-shadow:none;margin-top:12px;text-decoration:none" href="${esc(rel.apkUrl)}">${ic('rotate', 'sm')}İndi yenilə</a></div>` : ''}
+      ${field('spark', 'Cari versiya', `<b class="num">${sh ? esc(sh.name) : 'Veb'}</b>`, `<span class="tag" data-act="check">${newer ? 'yeniləmə var' : 'yoxla'}</span>`)}
+      ${!sh && rel.apkUrl ? `<a class="btn ghost" style="text-decoration:none" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}Android tətbiqini yüklə (v${esc(rel.version)})</a>` : ''}
+      ${P().admin ? `<div class="eyebrow">YENİ VERSİYA DƏRC ET</div>
+        <div class="card"><div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">Hazırkı: ${rel.version ? `v${esc(rel.version)} (kod ${rel.versionCode})` : 'yoxdur'}</div>
+          <input type="file" id="rfile" accept=".apk" style="font-size:13px;margin-bottom:10px;max-width:100%">
+          <div class="row2">${field('spark', 'Versiya', inp('rver', '', 'placeholder="1.0.1"'))}${field('spark', 'Kod', inp('rcode', '', 'type="number" placeholder="2"'))}</div>
+          ${field('callout', 'Yeniliklər', inp('rnotes', '', 'placeholder="Qısa təsvir"'))}
+          <button class="btn ghost" data-act="publish">${ic('dl', 'sm')}Dərc et</button></div>` : ''}
+      <button class="btn ghost" style="margin-top:14px;color:var(--red);border-color:#f3cfcb" data-act="logout">Çıxış</button>`,
+    a: {
+      check: () => { render(); toast('Yoxlanıldı'); },
+      saveSettings: async () => { await send('PUT', 'settings', Object.fromEntries(['canister_price', 'daily_call_limit', 'inactive_days'].map(k => [k, val('s_' + k)]))); S.boot = await get('bootstrap', true); toast('Saxlanıldı'); },
+      publish: (_, el) => busy(el, async () => {
+        const f = $('#rfile').files[0];
+        if (!f) return toast('APK faylı seçin');
+        await http('PUT', `app/release?version=${encodeURIComponent(val('rver'))}&code=${encodeURIComponent(val('rcode'))}&notes=${encodeURIComponent(val('rnotes'))}`, f, true);
+        toast('Yeni versiya dərc edildi'); render();
+      }),
+      logout: async () => { await http('POST', 'logout').catch(() => {}); logoutLocal(); },
+    },
+  });
+};
+
+// ── başlanğıc ───────────────────────────────────────────────────────────────
+async function start() {
+  try { S.boot = await get('bootstrap', true); } catch (e) { if (!S.token) return; if (!S.boot) { toast(e.message); return views.login(); } }
+  flush();
+  setTab(tabs()[0][0]);
+  const rel = S.boot.release, sh = shell();
+  if (rel && sh && rel.versionCode > sh.code) { toast(`Yeni versiya var: v${rel.version}`); if (rel.mandatory) go('settings'); }
+}
+addEventListener('online', () => flush().then(() => S.token && S.boot && !S.stack.length && render()));
+setInterval(flush, 30000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+S.token ? start() : views.login();

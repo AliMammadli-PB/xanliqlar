@@ -1,0 +1,596 @@
+'use strict';
+// Xanlıqlar — vahid backend: API + tətbiq (admin panel və APK eyni veb tətbiqi istifadə edir).
+const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
+const { Pool, types } = require('pg');
+
+types.setTypeParser(1082, v => v);               // date → 'YYYY-MM-DD'
+types.setTypeParser(1700, parseFloat);           // numeric → number
+types.setTypeParser(20, v => parseInt(v, 10));   // bigint → number
+
+const PORT = +process.env.PORT || 3045;
+const WIALON_URL = process.env.WIALON_API_URL || 'https://hst-api.wialon.com';
+const WIALON_TOKEN = process.env.WIALON_TOKEN || '';
+const PUBLIC = path.join(__dirname, 'public'), RELEASES = path.join(__dirname, 'releases');
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, options: '-c timezone=Asia/Baku' });
+
+const q = (t, p) => pool.query(t, p).then(r => r.rows);
+const q1 = (t, p) => q(t, p).then(r => r[0]);
+async function tx(fn) {
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    const r = await fn((t, p) => c.query(t, p).then(r => r.rows));
+    await c.query('COMMIT');
+    return r;
+  } catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
+}
+
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const bad = msg => { throw new HttpError(400, msg); };
+const need = (cond, msg) => { if (!cond) bad(msg); };
+
+// ── auth ────────────────────────────────────────────────────────────────────
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+function hashPass(pw, salt = crypto.randomBytes(16).toString('hex')) {
+  return { salt, hash: crypto.scryptSync(pw, salt, 32).toString('hex') };
+}
+const checkPass = (pw, salt, hash) =>
+  crypto.timingSafeEqual(Buffer.from(hashPass(pw, salt).hash, 'hex'), Buffer.from(hash, 'hex'));
+
+const PERMS = ['customers', 'customers_edit', 'orders', 'deliver', 'payments', 'calls', 'debts', 'reports', 'gps'];
+const ROLE_DEFAULTS = {
+  seller: ['customers', 'customers_edit', 'orders', 'payments', 'calls', 'debts', 'gps'],
+  driver: ['customers', 'deliver', 'payments', 'debts', 'gps'],
+};
+const can = (u, p) => u.role === 'super' ||
+  (PERMS.includes(p) && (p in u.permissions ? !!u.permissions[p] : ROLE_DEFAULTS[u.role].includes(p)));
+const userOut = u => ({
+  id: u.id, name: u.name, login: u.login, role: u.role, zone_id: u.zone_id,
+  perms: Object.fromEntries([...PERMS, 'admin'].map(p => [p, can(u, p)])),
+});
+// Sürücü yalnız öz zonasını görür (siyahılarda).
+const zoneScope = (u, asked) => (u.role === 'driver' && u.zone_id) ? u.zone_id : (asked ? +asked : null);
+
+const loginTries = new Map(); // ip → [timestamps]; ponytail: yaddaşda, tək proses üçün kifayətdir
+function rateLimit(ip) {
+  const now = Date.now(), arr = (loginTries.get(ip) || []).filter(t => now - t < 600e3);
+  if (arr.length >= 10) throw new HttpError(429, 'Çox cəhd. 10 dəqiqə sonra yoxlayın.');
+  arr.push(now); loginTries.set(ip, arr);
+}
+
+// ── köməkçilər ──────────────────────────────────────────────────────────────
+const { fold, matchZone } = require('./zones');
+const detectZone = async address => matchZone(address, await q('SELECT id, name FROM zones WHERE active'));
+const pickDriver = (x, zoneId, date) => x(
+  `SELECT s.id, s.name FROM staff s
+   LEFT JOIN orders o ON o.driver_id = s.id AND o.plan_date = $2 AND o.status = 'pending'
+   WHERE s.role = 'driver' AND s.active AND s.zone_id = $1
+   GROUP BY s.id ORDER BY count(o.id), s.name LIMIT 1`, [zoneId, date]).then(r => r[0]);
+const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+const isUuid = s => /^[0-9a-f-]{36}$/i.test(s || '');
+const money = v => { const n = Math.round(parseFloat(v) * 100) / 100; return Number.isFinite(n) ? n : NaN; };
+const settingsObj = async () => Object.fromEntries((await q('SELECT key, value FROM settings')).map(r => [r.key, r.value]));
+function latestRelease() {
+  try { return JSON.parse(fs.readFileSync(path.join(RELEASES, 'latest.json'), 'utf8')); } catch { return null; }
+}
+
+const ORDER_SELECT = `
+  SELECT o.id, o.customer_id, o.driver_id, o.zone_id, o.plan_date, o.status, o.total_amount, o.note, o.completed_at,
+    c.name AS customer_name, c.phone, c.address, c.address_url, c.canister_count, b.debt, s.name AS driver_name,
+    (SELECT json_agg(json_build_object('product_id', i.product_id, 'name', p.name, 'qty', i.qty, 'unit_price', i.unit_price, 'is_canister', p.is_canister))
+       FROM order_items i JOIN products p ON p.id = i.product_id WHERE i.order_id = o.id) AS items,
+    (SELECT COALESCE(sum(amount), 0) FROM payments WHERE order_id = o.id) AS paid
+  FROM orders o JOIN customers c ON c.id = o.customer_id
+  JOIN customer_balance b ON b.customer_id = c.id LEFT JOIN staff s ON s.id = o.driver_id`;
+
+// ── Wialon GPS ──────────────────────────────────────────────────────────────
+const wl = { sid: null, at: 0, data: null };
+async function wialon(svc, params, sid) {
+  const body = new URLSearchParams({ svc, params: JSON.stringify(params) });
+  if (sid) body.set('sid', sid);
+  const r = await fetch(`${WIALON_URL}/wialon/ajax.html`, { method: 'POST', body, signal: AbortSignal.timeout(8000) });
+  return r.json();
+}
+async function gpsUnits() {
+  if (wl.data && Date.now() - wl.at < 15000) return wl.data;
+  for (let i = 0; i < 2; i++) {
+    if (!wl.sid) {
+      const l = await wialon('token/login', { token: WIALON_TOKEN });
+      if (!l.eid) throw new HttpError(502, 'Wialon girişi alınmadı (token yoxlanılsın)');
+      wl.sid = l.eid;
+    }
+    const r = await wialon('core/search_items', {
+      spec: { itemsType: 'avl_unit', propName: 'sys_name', propValueMask: '*', sortType: 'sys_name' },
+      force: 1, flags: 1025, from: 0, to: 0,
+    }, wl.sid);
+    if (r.error) { wl.sid = null; continue; } // sessiya bitib → yenidən giriş
+    wl.data = r.items.map(i => ({ id: String(i.id), name: i.nm, lat: i.pos?.y, lon: i.pos?.x, speed: i.pos?.s, time: i.pos?.t }));
+    wl.at = Date.now();
+    return wl.data;
+  }
+  throw new HttpError(502, 'Wialon cavab vermədi');
+}
+
+// ── marşrutlar ──────────────────────────────────────────────────────────────
+const routes = [];
+// perm: null = açıq, 'auth' = istənilən giriş etmiş, 'admin' = super, yaxud icazə adı / adlar massivi (biri kifayətdir)
+const on = (method, pattern, perm, fn) => routes.push({
+  method, perm, fn, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'),
+});
+
+on('POST', '/api/login', null, async ({ body, ip }) => {
+  rateLimit(ip);
+  const u = await q1('SELECT * FROM staff WHERE lower(login) = lower($1) AND active', [String(body.login || '').trim()]);
+  if (!u || !checkPass(String(body.password || ''), u.pass_salt, u.pass_hash)) throw new HttpError(401, 'Login və ya parol səhvdir');
+  const token = crypto.randomBytes(32).toString('hex');
+  await q(`INSERT INTO sessions (token_hash, staff_id, expires_at) VALUES ($1, $2, now() + interval '60 days')`, [sha(token), u.id]);
+  return { token, user: userOut(u) };
+});
+on('POST', '/api/logout', 'auth', async ({ token }) => { await q('DELETE FROM sessions WHERE token_hash = $1', [sha(token)]); return {}; });
+
+on('GET', '/api/bootstrap', 'auth', async ({ u }) => ({
+  user: userOut(u),
+  zones: await q('SELECT id, name, active FROM zones ORDER BY name'),
+  products: await q('SELECT id, name, price, is_canister, active FROM products ORDER BY id'),
+  drivers: await q(`SELECT id, name, zone_id FROM staff WHERE role = 'driver' AND active ORDER BY name`),
+  settings: await settingsObj(),
+  release: latestRelease(),
+}));
+
+// Müştərilər
+on('GET', '/api/customers', 'customers', async ({ u, qs }) => {
+  const s = (qs.get('q') || '').trim(), filter = qs.get('filter') || '', zone = zoneScope(u, qs.get('zone'));
+  const days = +(await settingsObj()).inactive_days || 90;
+  const inactive = `(c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => ${days}))`;
+  const rows = await q(
+    `SELECT c.id, c.name, c.phone, c.address, c.zone_id, c.canister_count, c.last_order_at, b.debt
+     FROM customers c JOIN customer_balance b ON b.customer_id = c.id
+     WHERE c.active AND ($1 = '' OR c.name ILIKE $2 OR c.phone ILIKE $2 OR c.id::text = $1)
+       AND ($3::int IS NULL OR c.zone_id = $3)
+       AND ($4 <> 'debt' OR b.debt > 0) AND ($4 <> 'paid' OR b.debt <= 0) AND ($4 <> 'inactive' OR ${inactive})
+     ORDER BY ${filter === 'debt' ? 'b.debt DESC' : 'c.name'} LIMIT 50 OFFSET $5`,
+    [s, `%${s}%`, zone, filter, +qs.get('offset') || 0]);
+  const counts = await q1(
+    `SELECT count(*)::int AS total, count(*) FILTER (WHERE b.debt > 0)::int AS debt, count(*) FILTER (WHERE ${inactive})::int AS inactive
+     FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active AND ($1::int IS NULL OR c.zone_id = $1)`, [zone]);
+  return { rows, counts };
+});
+on('GET', '/api/customers/:id', 'customers', async ({ p }) => {
+  const c = await q1('SELECT c.*, b.debt FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.id = $1', [+p.id]);
+  if (!c) throw new HttpError(404, 'Müştəri tapılmadı');
+  c.orders = await q(`${ORDER_SELECT} WHERE o.customer_id = $1 ORDER BY o.plan_date DESC, o.id DESC LIMIT 20`, [c.id]);
+  c.payments = await q(
+    `SELECT p.id, p.amount, p.method, p.note, p.paid_at, s.name AS staff_name FROM payments p LEFT JOIN staff s ON s.id = p.collected_by
+     WHERE p.customer_id = $1 ORDER BY p.paid_at DESC LIMIT 20`, [c.id]);
+  return c;
+});
+function customerFields(body) {
+  const name = String(body.name || '').trim();
+  need(name, 'Ad boş ola bilməz');
+  return {
+    name, phone: String(body.phone || '').replace(/[^\d+]/g, ''), address: String(body.address || '').trim(),
+    address_url: String(body.address_url || '').trim(), note: String(body.note || '').trim(),
+    canister_count: Math.max(0, parseInt(body.canister_count, 10) || 0),
+  };
+}
+on('POST', '/api/customers', 'customers_edit', async ({ body }) => {
+  const f = customerFields(body), debt = money(body.opening_debt || 0);
+  need(!Number.isNaN(debt), 'Borc məbləği səhvdir');
+  const zone = body.zone_id ? +body.zone_id : await detectZone(f.address);
+  return q1(
+    `INSERT INTO customers (name, phone, address, address_url, note, canister_count, zone_id, opening_debt)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, zone_id`,
+    [f.name, f.phone, f.address, f.address_url, f.note, f.canister_count, zone, debt]);
+});
+on('PUT', '/api/customers/:id', 'customers_edit', async ({ body, p }) => {
+  const f = customerFields(body);
+  const zone = body.zone_id ? +body.zone_id : await detectZone(f.address);
+  const r = await q1(
+    `UPDATE customers SET name=$1, phone=$2, address=$3, address_url=$4, note=$5, canister_count=$6, zone_id=$7, updated_at=now()
+     WHERE id=$8 RETURNING id`, [f.name, f.phone, f.address, f.address_url, f.note, f.canister_count, zone, +p.id]);
+  if (!r) throw new HttpError(404, 'Müştəri tapılmadı');
+  return r;
+});
+on('DELETE', '/api/customers/:id', 'customers_edit', async ({ p }) => {
+  await q('UPDATE customers SET active = false, updated_at = now() WHERE id = $1', [+p.id]); // soft-delete
+  return {};
+});
+
+// Sifarişlər
+on('GET', '/api/orders', ['orders', 'deliver'], async ({ u, qs }) => {
+  const from = qs.get('from'), to = qs.get('to') || from;
+  need(isDate(from) && isDate(to), 'Tarix səhvdir');
+  const driver = can(u, 'orders') ? (isUuid(qs.get('driver')) ? qs.get('driver') : null) : u.id;
+  return q(`${ORDER_SELECT} WHERE o.plan_date BETWEEN $1 AND $2 AND ($3::uuid IS NULL OR o.driver_id = $3)
+            AND ($4::int IS NULL OR o.zone_id = $4) ORDER BY o.plan_date, o.id`,
+    [from, to, driver, +qs.get('zone') || null]);
+});
+on('POST', '/api/orders', ['orders', 'deliver'], async ({ u, body }) => {
+  need(isDate(body.plan_date), 'Plan günü seçilməyib');
+  need(Array.isArray(body.items) && body.items.length, 'Məhsul seçilməyib');
+  need(!body.client_uuid || isUuid(body.client_uuid), 'client_uuid səhvdir');
+  return tx(async x => {
+    if (body.client_uuid) { // offline təkrar göndəriş → mövcud sifariş
+      const dup = (await x('SELECT id, driver_id FROM orders WHERE client_uuid = $1', [body.client_uuid]))[0];
+      if (dup) return dup;
+    }
+    const c = (await x('SELECT id, zone_id FROM customers WHERE id = $1 AND active', [+body.customer_id]))[0];
+    need(c, 'Müştəri tapılmadı');
+    const zone = body.zone_id ? +body.zone_id : c.zone_id;
+    let driverId = null, driverName = null;
+    if (!can(u, 'orders')) driverId = u.id;                        // sürücü öz adına satış yaradır
+    else if (isUuid(body.driver_id)) driverId = body.driver_id;
+    else if (zone) { const d = await pickDriver(x, zone, body.plan_date); if (d) { driverId = d.id; driverName = d.name; } }
+    const prods = await x('SELECT id, price FROM products WHERE active');
+    let total = 0;
+    const items = body.items.map(it => {
+      const p = prods.find(p => p.id === +it.product_id), qty = parseInt(it.qty, 10);
+      need(p && qty > 0 && qty < 1000, 'Məhsul və ya say səhvdir');
+      total += p.price * qty;
+      return [p.id, qty, p.price];
+    });
+    const o = (await x(
+      `INSERT INTO orders (client_uuid, customer_id, driver_id, zone_id, plan_date, total_amount, note, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, driver_id`,
+      [body.client_uuid || null, c.id, driverId, zone, body.plan_date, total.toFixed(2), String(body.note || '').trim() || null, u.id]))[0];
+    for (const [pid, qty, price] of items)
+      await x('INSERT INTO order_items (order_id, product_id, qty, unit_price) VALUES ($1,$2,$3,$4)', [o.id, pid, qty, price]);
+    if (zone && !c.zone_id) await x('UPDATE customers SET zone_id = $1 WHERE id = $2', [zone, c.id]);
+    return { ...o, driver_name: driverName };
+  });
+});
+on('PUT', '/api/orders/:id', 'orders', async ({ body, p }) => {
+  const o = await q1('SELECT * FROM orders WHERE id = $1', [+p.id]);
+  if (!o) throw new HttpError(404, 'Sifariş tapılmadı');
+  if (o.status === 'completed') throw new HttpError(409, 'Tamamlanmış sifariş dəyişdirilə bilməz');
+  const status = ['pending', 'cancelled'].includes(body.status) ? body.status : o.status;
+  const date = isDate(body.plan_date) ? body.plan_date : o.plan_date;
+  const driver = 'driver_id' in body ? (isUuid(body.driver_id) ? body.driver_id : null) : o.driver_id;
+  await q('UPDATE orders SET status=$1, plan_date=$2, driver_id=$3 WHERE id=$4', [status, date, driver, o.id]);
+  return {};
+});
+on('POST', '/api/orders/:id/complete', ['orders', 'deliver'], async ({ u, body, p }) => {
+  const paid = money(body.paid || 0), returned = Math.max(0, parseInt(body.returned, 10) || 0);
+  need(paid >= 0, 'Məbləğ səhvdir');
+  need(!body.pay_uuid || isUuid(body.pay_uuid), 'pay_uuid səhvdir');
+  return tx(async x => {
+    const o = (await x('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [+p.id]))[0];
+    if (!o) throw new HttpError(404, 'Sifariş tapılmadı');
+    if (!can(u, 'orders') && o.driver_id !== u.id) throw new HttpError(403, 'Bu sifariş sizə aid deyil');
+    if (o.status === 'cancelled') throw new HttpError(409, 'Sifariş ləğv edilib');
+    if (o.status === 'pending') { // təkrar göndərişdə (offline) ikinci dəfə tətbiq olunmur
+      const { n } = (await x(
+        `SELECT COALESCE(sum(i.qty), 0)::int AS n FROM order_items i JOIN products p ON p.id = i.product_id
+         WHERE i.order_id = $1 AND p.is_canister`, [o.id]))[0];
+      await x(`UPDATE orders SET status = 'completed', completed_at = now() WHERE id = $1`, [o.id]);
+      await x('UPDATE customers SET canister_count = GREATEST(0, canister_count + $1 - $2), last_order_at = now() WHERE id = $3',
+        [n, returned, o.customer_id]);
+    }
+    if (paid > 0) await x(
+      `INSERT INTO payments (client_uuid, customer_id, order_id, collected_by, amount, method)
+       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (client_uuid) DO NOTHING`,
+      [body.pay_uuid || null, o.customer_id, o.id, u.id, paid, body.method === 'transfer' ? 'transfer' : 'cash']);
+    return {};
+  });
+});
+
+// Ödənişlər, borclar
+on('POST', '/api/payments', 'payments', async ({ u, body }) => {
+  const amount = money(body.amount);
+  need(amount > 0, 'Məbləğ səhvdir');
+  need(!body.client_uuid || isUuid(body.client_uuid), 'client_uuid səhvdir');
+  need(await q1('SELECT 1 FROM customers WHERE id = $1', [+body.customer_id]), 'Müştəri tapılmadı');
+  await q(
+    `INSERT INTO payments (client_uuid, customer_id, collected_by, amount, method, note)
+     VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (client_uuid) DO NOTHING`,
+    [body.client_uuid || null, +body.customer_id, u.id, amount, body.method === 'transfer' ? 'transfer' : 'cash', String(body.note || '').trim() || null]);
+  return {};
+});
+on('GET', '/api/debts', 'debts', async ({ u, qs }) => {
+  const zone = zoneScope(u, qs.get('zone'));
+  const where = 'c.active AND b.debt > 0 AND ($1::int IS NULL OR c.zone_id = $1)';
+  return {
+    ...(await q1(`SELECT COALESCE(sum(b.debt), 0) AS total, count(*)::int AS count FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE ${where}`, [zone])),
+    rows: await q(
+      `SELECT c.id, c.name, c.phone, c.zone_id, c.last_order_at, b.debt FROM customers c JOIN customer_balance b ON b.customer_id = c.id
+       WHERE ${where} ORDER BY b.debt DESC LIMIT 200`, [zone]),
+  };
+});
+
+// Kassa və xərclər
+on('GET', '/api/cash', 'auth', async ({ u, qs }) => {
+  const sid = (u.role === 'super' && isUuid(qs.get('staff'))) ? qs.get('staff') : u.id;
+  const sum = await q1(
+    `SELECT (SELECT COALESCE(sum(amount), 0) FROM payments WHERE collected_by = $1 AND method = 'cash')
+          - (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE staff_id = $1) AS balance,
+       (SELECT COALESCE(sum(amount), 0) FROM payments WHERE collected_by = $1 AND paid_at::date = current_date) AS collected_today,
+       (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE staff_id = $1 AND spent_at::date = current_date AND category <> 'təhvil') AS spent_today`, [sid]);
+  sum.moves = await q(
+    `SELECT * FROM (
+       SELECT 'in' AS kind, c.name AS title, p.method AS sub, p.amount, p.paid_at AS at FROM payments p JOIN customers c ON c.id = p.customer_id WHERE p.collected_by = $1
+       UNION ALL
+       SELECT 'out', e.category, COALESCE(e.note, ''), e.amount, e.spent_at FROM expenses e WHERE e.staff_id = $1
+     ) m ORDER BY at DESC LIMIT 60`, [sid]);
+  return sum;
+});
+on('POST', '/api/expenses', 'auth', async ({ u, body }) => {
+  const amount = money(body.amount), category = String(body.category || '').trim();
+  need(amount > 0, 'Məbləğ səhvdir'); need(category, 'Kateqoriya seçilməyib');
+  need(!body.client_uuid || isUuid(body.client_uuid), 'client_uuid səhvdir');
+  await q(`INSERT INTO expenses (client_uuid, staff_id, category, amount, note) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (client_uuid) DO NOTHING`,
+    [body.client_uuid || null, u.id, category, amount, String(body.note || '').trim() || null]);
+  return {};
+});
+
+// Zəng mərkəzi
+on('GET', '/api/calls/next', 'calls', async ({ u, qs }) => {
+  const st = await settingsObj(), days = +st.inactive_days || 90;
+  // ponytail: iki satıcı eyni anda eyni müştərini ala bilər; lazım olsa "kilid" sütunu əlavə edilər.
+  const customer = await q1(
+    `SELECT c.id, c.name, c.phone, c.address, c.zone_id, c.canister_count, c.last_order_at, b.debt
+     FROM customers c JOIN customer_balance b ON b.customer_id = c.id
+     WHERE c.active AND COALESCE(c.phone, '') <> ''
+       AND (c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => $1))
+       AND NOT EXISTS (SELECT 1 FROM calls k WHERE k.customer_id = c.id AND k.created_at > now() - interval '14 days')
+     ORDER BY c.last_order_at ASC NULLS LAST, c.id LIMIT 1 OFFSET $2`, [days, +qs.get('skip') || 0]);
+  const { n } = await q1('SELECT count(*)::int AS n FROM calls WHERE staff_id = $1 AND created_at::date = current_date', [u.id]);
+  return { customer: customer || null, today: n, limit: +st.daily_call_limit || 30 };
+});
+on('POST', '/api/calls', 'calls', async ({ u, body }) => {
+  need(await q1('SELECT 1 FROM customers WHERE id = $1', [+body.customer_id]), 'Müştəri tapılmadı');
+  await q('INSERT INTO calls (customer_id, staff_id, talked, result, note) VALUES ($1,$2,$3,$4,$5)',
+    [+body.customer_id, u.id, !!body.talked, String(body.result || '').trim() || null, String(body.note || '').trim() || null]);
+  return {};
+});
+
+// İcmal və hesabatlar
+on('GET', '/api/dashboard', 'reports', async () => ({
+  ...(await q1(
+    `SELECT (SELECT count(*)::int FROM orders WHERE plan_date = current_date AND status <> 'cancelled') AS orders,
+       (SELECT count(*)::int FROM orders WHERE plan_date = current_date AND status = 'completed') AS completed,
+       (SELECT COALESCE(sum(amount), 0) FROM payments WHERE paid_at::date = current_date) AS revenue,
+       (SELECT COALESCE(sum(debt), 0) FROM customer_balance WHERE debt > 0) AS debt`)),
+  week: await q(
+    `SELECT d::date AS day, COALESCE(sum(o.total_amount), 0) AS sales
+     FROM generate_series(current_date - 6, current_date, interval '1 day') d
+     LEFT JOIN orders o ON o.plan_date = d::date AND o.status = 'completed' GROUP BY d ORDER BY d`),
+  drivers: await q(
+    `SELECT s.id, s.name, s.zone_id, count(o.id)::int AS total, count(o.id) FILTER (WHERE o.status = 'completed')::int AS done
+     FROM staff s LEFT JOIN orders o ON o.driver_id = s.id AND o.plan_date = current_date AND o.status <> 'cancelled'
+     WHERE s.role = 'driver' AND s.active GROUP BY s.id ORDER BY s.name`),
+}));
+const PERIOD_DAYS = { day: 0, week: 6, month: 29, year: 364 };
+on('GET', '/api/reports', 'reports', async ({ qs }) => {
+  const days = PERIOD_DAYS[qs.get('period')] ?? 6;
+  const range = `o.status = 'completed' AND o.plan_date BETWEEN current_date - ${days} AND current_date`;
+  if (qs.get('format') === 'csv') {
+    const rows = await q(
+      `SELECT o.id, o.plan_date, c.name, c.phone, COALESCE(s.name, '') AS driver, COALESCE(z.name, '') AS zone, o.total_amount
+       FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN staff s ON s.id = o.driver_id LEFT JOIN zones z ON z.id = o.zone_id
+       WHERE ${range} ORDER BY o.plan_date, o.id`);
+    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    return { csv: '﻿' + ['Sifariş;Tarix;Müştəri;Telefon;Sürücü;Zona;Məbləğ', ...rows.map(r => Object.values(r).map(esc).join(';'))].join('\r\n') };
+  }
+  return {
+    ...(await q1(
+      `SELECT (SELECT COALESCE(sum(total_amount), 0) FROM orders o WHERE ${range}) AS sales,
+         (SELECT count(*)::int FROM orders o WHERE ${range}) AS orders,
+         (SELECT COALESCE(sum(amount), 0) FROM payments WHERE paid_at::date >= current_date - ${days}) AS collected,
+         (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE spent_at::date >= current_date - ${days} AND category <> 'təhvil') AS expenses`)),
+    series: await q(
+      `SELECT d::date AS day, COALESCE(sum(o.total_amount), 0) AS sales
+       FROM generate_series(current_date - ${Math.min(days, 29)}, current_date, interval '1 day') d
+       LEFT JOIN orders o ON o.plan_date = d::date AND o.status = 'completed' GROUP BY d ORDER BY d`),
+    byDriver: await q(`SELECT COALESCE(s.name, 'Təyin edilməyib') AS name, count(*)::int AS orders, sum(o.total_amount) AS sales
+                       FROM orders o LEFT JOIN staff s ON s.id = o.driver_id WHERE ${range} GROUP BY 1 ORDER BY 3 DESC`),
+    byZone: await q(`SELECT COALESCE(z.name, 'Zonasız') AS name, count(*)::int AS orders, sum(o.total_amount) AS sales
+                     FROM orders o LEFT JOIN zones z ON z.id = o.zone_id WHERE ${range} GROUP BY 1 ORDER BY 3 DESC`),
+    byProduct: await q(`SELECT p.name, sum(i.qty)::int AS orders, sum(i.qty * i.unit_price) AS sales
+                        FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id WHERE ${range} GROUP BY 1 ORDER BY 3 DESC`),
+  };
+});
+
+// GPS
+on('GET', '/api/gps', 'gps', async ({ u }) => {
+  if (!WIALON_TOKEN) return { configured: false, units: [] };
+  const staff = await q(`SELECT id, name, zone_id, wialon_unit_id FROM staff WHERE active AND wialon_unit_id IS NOT NULL`);
+  let units = (await gpsUnits()).map(un => {
+    const s = staff.find(s => s.wialon_unit_id === un.id || fold(s.wialon_unit_id) === fold(un.name));
+    return { ...un, staff_id: s?.id, staff_name: s?.name, zone_id: s?.zone_id };
+  });
+  if (u.role === 'driver') units = units.filter(un => un.staff_id === u.id); // sürücü yalnız özünü görür
+  return { configured: true, units };
+});
+
+// İdarəetmə (yalnız super admin)
+on('GET', '/api/staff', 'admin', () =>
+  q('SELECT id, name, login, role, permissions, phone, zone_id, wialon_unit_id, active FROM staff ORDER BY active DESC, role, name'));
+function staffFields(body) {
+  const f = {
+    name: String(body.name || '').trim(), login: String(body.login || '').trim(), role: body.role,
+    phone: String(body.phone || '').trim() || null, zone_id: +body.zone_id || null,
+    wialon_unit_id: String(body.wialon_unit_id || '').trim() || null, active: body.active !== false,
+    permissions: Object.fromEntries(Object.entries(body.permissions || {}).filter(([k]) => PERMS.includes(k)).map(([k, v]) => [k, !!v])),
+  };
+  need(f.name && f.login, 'Ad və login boş ola bilməz');
+  need(['super', 'seller', 'driver'].includes(f.role), 'Rol səhvdir');
+  return f;
+}
+const dupLogin = e => { if (e.code === '23505') throw new HttpError(409, 'Bu login artıq var'); throw e; };
+on('POST', '/api/staff', 'admin', async ({ body }) => {
+  const f = staffFields(body);
+  need(String(body.password || '').length >= 6, 'Parol ən azı 6 simvol olmalıdır');
+  const { salt, hash } = hashPass(String(body.password));
+  return q1(
+    `INSERT INTO staff (name, login, pass_hash, pass_salt, role, permissions, phone, zone_id, wialon_unit_id, active)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+    [f.name, f.login, hash, salt, f.role, f.permissions, f.phone, f.zone_id, f.wialon_unit_id, f.active]).catch(dupLogin);
+});
+on('PUT', '/api/staff/:id', 'admin', async ({ u, body, p }) => {
+  const f = staffFields(body);
+  if (p.id === u.id) need(f.role === 'super' && f.active, 'Öz rolunuzu və ya aktivliyinizi dəyişə bilməzsiniz');
+  await q(`UPDATE staff SET name=$1, login=$2, role=$3, permissions=$4, phone=$5, zone_id=$6, wialon_unit_id=$7, active=$8 WHERE id=$9`,
+    [f.name, f.login, f.role, f.permissions, f.phone, f.zone_id, f.wialon_unit_id, f.active, p.id]).catch(dupLogin);
+  if (body.password) {
+    need(String(body.password).length >= 6, 'Parol ən azı 6 simvol olmalıdır');
+    const { salt, hash } = hashPass(String(body.password));
+    await q('UPDATE staff SET pass_hash=$1, pass_salt=$2 WHERE id=$3', [hash, salt, p.id]);
+    await q('DELETE FROM sessions WHERE staff_id = $1 AND staff_id <> $2', [p.id, u.id]); // parol dəyişdi → köhnə girişlər bağlanır
+  }
+  if (!f.active) await q('DELETE FROM sessions WHERE staff_id = $1', [p.id]);
+  return {};
+});
+on('POST', '/api/zones', 'admin', ({ body }) => {
+  need(String(body.name || '').trim(), 'Ad boş ola bilməz');
+  return q1('INSERT INTO zones (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET active = true RETURNING id', [String(body.name).trim()]);
+});
+on('PUT', '/api/zones/:id', 'admin', async ({ body, p }) => {
+  need(String(body.name || '').trim(), 'Ad boş ola bilməz');
+  await q('UPDATE zones SET name=$1, active=$2 WHERE id=$3', [String(body.name).trim(), body.active !== false, +p.id]);
+  return {};
+});
+const productFields = body => {
+  const name = String(body.name || '').trim(), price = money(body.price);
+  need(name && price >= 0, 'Ad və ya qiymət səhvdir');
+  return [name, price, body.is_canister !== false, body.active !== false];
+};
+on('POST', '/api/products', 'admin', ({ body }) =>
+  q1('INSERT INTO products (name, price, is_canister, active) VALUES ($1,$2,$3,$4) RETURNING id', productFields(body)));
+on('PUT', '/api/products/:id', 'admin', async ({ body, p }) => {
+  await q('UPDATE products SET name=$1, price=$2, is_canister=$3, active=$4 WHERE id=$5', [...productFields(body), +p.id]);
+  return {};
+});
+on('PUT', '/api/settings', 'admin', async ({ body }) => {
+  for (const k of ['canister_price', 'daily_call_limit', 'inactive_days']) {
+    if (!(k in body)) continue;
+    const v = parseFloat(body[k]);
+    need(v >= 0 && v < 100000, 'Dəyər səhvdir');
+    await q('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2', [k, JSON.stringify(v)]);
+  }
+  return {};
+});
+
+// Tətbiq yeniləməsi
+on('GET', '/api/app/version', null, () => latestRelease() || {});
+
+// ── HTTP ────────────────────────────────────────────────────────────────────
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
+  '.apk': 'application/vnd.android.package-archive' };
+
+function serveFile(res, root, rel) {
+  const file = path.join(root, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
+  if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
+  const ext = path.extname(file);
+  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Content-Length': fs.statSync(file).size,
+    'Cache-Control': ext === '.apk' ? 'public, max-age=86400' : 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+  fs.createReadStream(file).pipe(res);
+  return true;
+}
+function readBody(req, limit = 1e6) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > limit) { reject(new HttpError(413, 'Sorğu çox böyükdür')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+async function authUser(req) {
+  const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+  if (!token) return {};
+  const u = await q1(
+    `SELECT s.* FROM sessions x JOIN staff s ON s.id = x.staff_id WHERE x.token_hash = $1 AND x.expires_at > now() AND s.active`, [sha(token)]);
+  return { u, token };
+}
+// APK yükləmə (super admin): PUT /api/app/release?version=1.0.1&code=2&notes=...  gövdə = APK faylı
+async function uploadRelease(req, qs) {
+  const version = qs.get('version') || '', code = parseInt(qs.get('code'), 10);
+  need(/^\d+\.\d+\.\d+$/.test(version) && code > 0, 'Versiya (1.2.3) və ya kod səhvdir');
+  const cur = latestRelease();
+  need(!cur || code > cur.versionCode, `Versiya kodu ${cur?.versionCode}-dən böyük olmalıdır`);
+  const buf = await readBody(req, 150e6);
+  need(buf.length > 1000 && buf.subarray(0, 2).toString() === 'PK', 'Fayl APK deyil');
+  fs.mkdirSync(RELEASES, { recursive: true });
+  const name = `xanliqlar-${version}.apk`;
+  fs.writeFileSync(path.join(RELEASES, name), buf);
+  const rel = { version, versionCode: code, apkUrl: `releases/${name}`, notes: qs.get('notes') || '', mandatory: qs.get('mandatory') === '1', publishedAt: new Date().toISOString() };
+  fs.writeFileSync(path.join(RELEASES, 'latest.json'), JSON.stringify(rel, null, 2));
+  return rel;
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://x'), pathname = decodeURIComponent(url.pathname);
+  if (!pathname.startsWith('/api/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
+    if (pathname.startsWith('/releases/') && serveFile(res, RELEASES, pathname.slice(10))) return;
+    if (serveFile(res, PUBLIC, pathname === '/' ? 'index.html' : pathname.slice(1))) return;
+    throw new HttpError(404, 'Tapılmadı');
+  }
+  const { u, token } = await authUser(req);
+  const ctx = { u, token, qs: url.searchParams, ip: req.headers['x-real-ip'] || req.socket.remoteAddress };
+  let out;
+  if (pathname === '/api/app/release' && req.method === 'PUT') {
+    if (!u) throw new HttpError(401, 'Giriş tələb olunur');
+    if (u.role !== 'super') throw new HttpError(403, 'İcazə yoxdur');
+    out = await uploadRelease(req, url.searchParams);
+  } else {
+    let match;
+    const route = routes.find(r => r.method === req.method && (match = r.re.exec(pathname)));
+    if (!route) throw new HttpError(404, 'Tapılmadı');
+    if (route.perm) {
+      if (!u) throw new HttpError(401, 'Giriş tələb olunur');
+      const ok = route.perm === 'auth' || (route.perm === 'admin' ? u.role === 'super' : [].concat(route.perm).some(p => can(u, p)));
+      if (!ok) throw new HttpError(403, 'İcazə yoxdur');
+    }
+    ctx.p = match.groups || {};
+    ctx.body = {};
+    if (req.method !== 'GET') {
+      const raw = await readBody(req);
+      try { ctx.body = raw.length ? JSON.parse(raw) : {}; } catch { bad('JSON səhvdir'); }
+      if (!ctx.body || typeof ctx.body !== 'object') bad('JSON səhvdir');
+    }
+    out = await route.fn(ctx);
+  }
+  if (out && typeof out.csv === 'string') {
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="hesabat.csv"' });
+    return res.end(out.csv);
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(out ?? {}));
+}
+
+// ── CLI: --init (sxem + ilkin məlumat), --create-admin ──────────────────────
+async function cli(arg) {
+  if (arg === '--init') {
+    await pool.query(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+    for (const z of ['Binəqədi', 'Nərimanov', 'Nəsimi', 'Nizami', 'Sabunçu', 'Səbail', 'Suraxanı', 'Xətai', 'Xəzər', 'Yasamal', 'Qaradağ', 'Abşeron', 'Xırdalan', 'Sumqayıt'])
+      await q('INSERT INTO zones (name) VALUES ($1) ON CONFLICT DO NOTHING', [z]);
+    await q(`INSERT INTO products (name, price) VALUES ('Su 19 lt', 7) ON CONFLICT DO NOTHING`);
+    console.log('init ok');
+  } else if (arg === '--rezone') { // zonasız müştərilərə ünvandan zona tap
+    const zones = await q('SELECT id, name FROM zones WHERE active');
+    let n = 0;
+    for (const c of await q('SELECT id, address FROM customers WHERE zone_id IS NULL')) {
+      const z = matchZone(c.address, zones);
+      if (z) { await q('UPDATE customers SET zone_id = $1 WHERE id = $2', [z, c.id]); n++; }
+    }
+    console.log(`zona tapıldı: ${n}`);
+  } else if (arg === '--create-admin') {
+    const password = crypto.randomBytes(9).toString('base64url'), { salt, hash } = hashPass(password);
+    await q(`INSERT INTO staff (name, login, pass_hash, pass_salt, role) VALUES ('Super admin', 'admin', $1, $2, 'super')
+             ON CONFLICT (login) DO UPDATE SET pass_hash = $1, pass_salt = $2, active = true`, [hash, salt]);
+    console.log(`login: admin\nparol: ${password}`);
+  }
+  await pool.end();
+}
+
+if (process.argv[2]) cli(process.argv[2]).catch(e => { console.error(e); process.exit(1); });
+else http.createServer((req, res) => {
+  handle(req, res).catch(e => {
+    const status = e.status || (e.code === '22P02' ? 400 : 500); // 22P02: səhv id formatı
+    if (status === 500) console.error(req.method, req.url, e);
+    if (res.headersSent) return res.destroy();
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: e.status ? e.message : status === 400 ? 'Sorğu səhvdir' : 'Server xətası' }));
+  });
+}).listen(PORT, '127.0.0.1', () => console.log(`xanliqlar-app :${PORT}`));

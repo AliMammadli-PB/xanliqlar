@@ -1,0 +1,140 @@
+-- Xanlıqlar — müstəqil sistem, PostgreSQL sxemi (v3, təkrar işlədilə bilər)
+-- Offline üçün mobil tərəfdən yaranan sətirlərdə client_uuid var (idempotent sync).
+
+CREATE TABLE IF NOT EXISTS zones (
+  id     serial PRIMARY KEY,
+  name   text NOT NULL UNIQUE,
+  active boolean NOT NULL DEFAULT true
+);
+
+-- Hamı bir cədvəldə: super / seller (müştəri təmsilçisi) / driver.
+-- permissions: super admin-in rol defoltlarını dəyişdiyi icazələr, məs. {"reports":true,"gps":false}
+CREATE TABLE IF NOT EXISTS staff (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name           text NOT NULL,
+  login          text NOT NULL UNIQUE,
+  pass_hash      text NOT NULL,
+  pass_salt      text NOT NULL,
+  role           text NOT NULL CHECK (role IN ('super','seller','driver')),
+  permissions    jsonb NOT NULL DEFAULT '{}',
+  phone          text,
+  zone_id        integer REFERENCES zones(id),
+  wialon_unit_id text,
+  active         boolean NOT NULL DEFAULT true,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash text PRIMARY KEY,               -- sha256(token); token özü saxlanmır
+  staff_id   uuid NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   text PRIMARY KEY,
+  value jsonb NOT NULL
+);
+INSERT INTO settings (key, value) VALUES
+  ('canister_price', '15'), ('daily_call_limit', '30'), ('inactive_days', '90')
+ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS products (
+  id          serial PRIMARY KEY,
+  name        text NOT NULL UNIQUE,
+  price       numeric(10,2) NOT NULL DEFAULT 0,
+  is_canister boolean NOT NULL DEFAULT true,   -- bidon sayına təsir edir
+  active      boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id             bigserial PRIMARY KEY,
+  source_id      bigint UNIQUE,                -- E-sistem id (migrasiya)
+  name           text NOT NULL,
+  phone          text,
+  address        text,
+  address_url    text,
+  note           text,
+  zone_id        integer REFERENCES zones(id),
+  canister_count integer NOT NULL DEFAULT 0,
+  opening_debt   numeric(12,2) NOT NULL DEFAULT 0,  -- köçürmə anındakı borc
+  last_order_at  timestamptz,                       -- passiv müştəri hesabı üçün
+  active         boolean NOT NULL DEFAULT true,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS customers_zone ON customers (zone_id);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id           bigserial PRIMARY KEY,
+  client_uuid  uuid UNIQUE,
+  customer_id  bigint NOT NULL REFERENCES customers(id),
+  driver_id    uuid REFERENCES staff(id),
+  zone_id      integer REFERENCES zones(id),
+  plan_date    date NOT NULL,
+  status       text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed','cancelled')),
+  total_amount numeric(12,2) NOT NULL DEFAULT 0,
+  note         text,
+  created_by   uuid REFERENCES staff(id),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  completed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS orders_driver_date ON orders (driver_id, plan_date, status);
+CREATE INDEX IF NOT EXISTS orders_date ON orders (plan_date);
+CREATE INDEX IF NOT EXISTS orders_customer ON orders (customer_id);
+
+CREATE TABLE IF NOT EXISTS order_items (
+  id         bigserial PRIMARY KEY,
+  order_id   bigint NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  product_id integer NOT NULL REFERENCES products(id),
+  qty        integer NOT NULL CHECK (qty > 0),
+  unit_price numeric(10,2) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS order_items_order ON order_items (order_id);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id           bigserial PRIMARY KEY,
+  client_uuid  uuid UNIQUE,
+  customer_id  bigint NOT NULL REFERENCES customers(id),
+  order_id     bigint REFERENCES orders(id),
+  collected_by uuid REFERENCES staff(id),
+  amount       numeric(12,2) NOT NULL CHECK (amount > 0),
+  method       text NOT NULL DEFAULT 'cash' CHECK (method IN ('cash','transfer')),
+  note         text,
+  paid_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS payments_customer ON payments (customer_id);
+CREATE INDEX IF NOT EXISTS payments_staff ON payments (collected_by, paid_at);
+
+-- Xərclər. category='təhvil' = sürücünün şirkət kassasına pul təhvili (xərc hesabatına düşmür).
+CREATE TABLE IF NOT EXISTS expenses (
+  id          bigserial PRIMARY KEY,
+  client_uuid uuid UNIQUE,
+  staff_id    uuid REFERENCES staff(id),
+  category    text NOT NULL,
+  amount      numeric(12,2) NOT NULL CHECK (amount > 0),
+  note        text,
+  spent_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS expenses_staff ON expenses (staff_id, spent_at);
+
+-- Zəng mərkəzi
+CREATE TABLE IF NOT EXISTS calls (
+  id          bigserial PRIMARY KEY,
+  customer_id bigint NOT NULL REFERENCES customers(id),
+  staff_id    uuid REFERENCES staff(id),
+  talked      boolean NOT NULL,
+  result      text,
+  note        text,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS calls_customer ON calls (customer_id, created_at);
+
+-- Borc = açılış borcu + tamamlanmış sifarişlər − ödənişlər
+CREATE OR REPLACE VIEW customer_balance AS
+SELECT c.id AS customer_id,
+       (c.opening_debt + COALESCE(o.t, 0) - COALESCE(p.t, 0))::numeric(12,2) AS debt
+FROM customers c
+LEFT JOIN (SELECT customer_id, sum(total_amount) t FROM orders WHERE status = 'completed' GROUP BY 1) o ON o.customer_id = c.id
+LEFT JOIN (SELECT customer_id, sum(amount) t FROM payments GROUP BY 1) p ON p.customer_id = c.id;
+
+-- GPS yeri saxlanmır — canlı Wialon API-dən oxunur (staff.wialon_unit_id).
