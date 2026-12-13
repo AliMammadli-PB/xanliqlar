@@ -892,7 +892,7 @@ const carIcon = (u, st, label, sel) => L.divIcon({
 });
 // Alt vərəqin dayanacaqları (px, aşağı sürüşmə): 0 — tam açıq, orta, yığılmış
 const gSnaps = () => { const h = $('#gsheet').offsetHeight; return [0, Math.round(h * .46), h - 112]; };
-function gSnap(i) { const el = $('#gsheet'); if (!el) return; GV.snap = i; el.style.setProperty('--y', gSnaps()[i] + 'px'); }
+function gSnap(i) { const el = $('#gsheet'); if (!el) return; GV.snap = i; el.dataset.snap = i; if (i) el.querySelector('.gsheet-body').scrollTop = 0; el.style.setProperty('--y', gSnaps()[i] + 'px'); }
 // Maşını xəritənin görünən (vərəqdən yuxarı) hissəsinin ortasına gətir
 function centerOn(ll, zoom) {
   const el = $('#gsheet'), full = $('#gmap').classList.contains('full');

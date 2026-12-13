@@ -1,0 +1,28 @@
+# Giriş: səhv parol → xəta, düzgün parol → İcmal. İşlətmək: maestro test -e LOGIN=... -e PW=... android/maestro
+appId: az.xanliqlar.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 30000
+- takeScreenshot: 01-giris
+- tapOn: "Login"
+- inputText: ${LOGIN}
+- tapOn: "Parol"
+- inputText: "sehv-parol"
+- hideKeyboard
+- tapOn: "Daxil ol"
+- extendedWaitUntil:
+    visible: "Login və ya parol səhvdir"
+    timeout: 10000
+- tapOn: "Parol"
+- eraseText: 20
+- inputText: ${PW}
+- hideKeyboard
+- tapOn: "Daxil ol"
+- extendedWaitUntil:
+    visible: "Bu gün yığılan"
+    timeout: 20000
+- assertVisible: "Son 7 gün satış"
+- takeScreenshot: 02-icmal
