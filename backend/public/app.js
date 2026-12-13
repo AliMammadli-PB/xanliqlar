@@ -584,7 +584,16 @@ function unitState(u, now) {
   return { key: 'stop', color: 'var(--amber)', text: `dayanıb${u.stopped_since && now - u.stopped_since > 90 ? ' · ' + ago(now - u.stopped_since) : ''}` };
 }
 const unitTitle = u => u.staff_name ? `${u.staff_name} · ${u.name}` : u.name;
-const unitPopup = (u, st) => `<b>${esc(unitTitle(u))}</b><br><span style="color:${st.color};font-weight:700">${esc(st.text)}</span><br>${esc(u.address || 'ünvan tapılmadı')}<br><small style="color:#5e6f67">Son siqnal: ${tlabel(u.time * 1000)}</small><br><a href="https://www.google.com/maps/search/?api=1&query=${u.lat},${u.lon}" target="_blank" rel="noopener">Google Maps-də aç</a>`;
+const unitPopup = (u, st) => `<b>${esc(unitTitle(u))}</b><br><span style="color:${st.color};font-weight:700">${esc(st.text)}</span><br>${esc(u.address || 'ünvan tapılmadı')}<br><small style="color:#5e6f67">Son siqnal: ${tlabel(u.time * 1000)}</small><br><a data-act="unit" data-arg="${esc(u.id)}" style="font-weight:700;cursor:pointer">Günlük yol və ətraflı →</a>`;
+// Xəritə: əsas qat Wialon-un öz xəritəsi (Gurtam Maps, {z} = 17 − zoom), ehtiyat OpenStreetMap
+function mkMap(id, tiles) {
+  const map = L.map(id, { scrollWheelZoom: false }).setView([40.4093, 49.8671], 11);
+  const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
+  map.gurtam = tiles ? L.tileLayer(tiles, { maxZoom: 17, minZoom: 4, zoomReverse: true, attribution: 'Gurtam Maps · Wialon' }) : null;
+  (map.gurtam || osm).addTo(map);
+  if (map.gurtam) L.control.layers({ 'Wialon xəritəsi': map.gurtam, 'OpenStreetMap': osm }, null, { position: 'topright' }).addTo(map);
+  return map;
+}
 function drawUnits(r) {
   GV.units = r.units;
   const pts = [];
@@ -600,7 +609,7 @@ function drawUnits(r) {
   if (!GV.fitted && pts.length) { GV.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 }); GV.fitted = true; }
   $('#gcount').textContent = `${r.units.length} maşın · Wialon`;
   $('#glist').innerHTML = r.units.map(u => { const st = unitState(u, r.now);
-    return lrow(ic('truck', 'sm'), unitTitle(u), u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'),
+    return lrow(ic('truck', 'sm'), unitTitle(u), [u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'), u.ignition != null ? (u.ignition ? 'mühərrik işləyir' : 'mühərrik sönülü') : '', u.voltage != null ? u.voltage + ' V' : ''].filter(Boolean).join(' · '),
       `<span class="badge" style="background:color-mix(in srgb, ${st.color} 14%, #fff);color:${st.color}">${esc(st.text)}</span>`, 'unit', u.id,
       `background:${st.color};color:#fff`); }).join('') || '<div class="empty">Maşın tapılmadı</div>';
 }
@@ -613,17 +622,12 @@ views.gps = async () => {
     title: 'Canlı xəritə',
     body: `<div id="gmap" class="mapframe"></div>
       <div class="sec"><h2>Maşınlar</h2><a id="gcount"></a></div><div class="card" id="glist"></div>
-      <div style="font-size:11.5px;color:var(--faint);margin:10px 4px">Hər 15 saniyədən bir yenilənir. Maşına toxunun — xəritədə yeri və ünvanı açılır.</div>`,
-    a: { unit: id => { const u = GV.units.find(x => x.id === id), mk = GV.markers[id]; if (!u || !mk) return toast('Bu maşının yer məlumatı yoxdur'); GV.map.setView([u.lat, u.lon], 16); mk.openPopup(); $('#gmap').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } },
+      <div style="font-size:11.5px;color:var(--faint);margin:10px 4px">Hər 15 saniyədən bir yenilənir. Maşına toxunun — günlük yolu, dayanacaqları və göstəriciləri açılır.</div>`,
+    a: { unit: id => go('unit', id) },
   });
   GV.map?.remove();
-  GV.map = L.map('gmap', { zoomControl: true, attributionControl: true }).setView([40.4093, 49.8671], 11);
+  GV.map = mkMap('gmap', r.tiles); GV.gurtam = GV.map.gurtam;
   GV.markers = {}; GV.fitted = false;
-  const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
-  // Wialon-un öz xəritəsi: {z} = 17 − zoom (zoomReverse)
-  GV.gurtam = r.tiles ? L.tileLayer(r.tiles, { maxZoom: 17, minZoom: 4, zoomReverse: true, attribution: 'Gurtam Maps · Wialon' }) : null;
-  (GV.gurtam || osm).addTo(GV.map);
-  if (GV.gurtam) L.control.layers({ 'Wialon xəritəsi': GV.gurtam, 'OpenStreetMap': osm }, null, { position: 'topright' }).addTo(GV.map);
   drawUnits(r);
   // Yalnız markerlər və siyahı yenilənir — səhifə və xəritə yenidən çəkilmir
   timer = setInterval(async () => {
@@ -634,6 +638,64 @@ views.gps = async () => {
       drawUnits(n);
     } catch { /* növbəti cəhddə */ }
   }, 15000);
+};
+
+// ── maşın detalı: günlük yol, səfərlər, dayanacaqlar, göstəricilər ──────────
+const UV = { map: null, date: null, layer: null };
+const dur = sec => { const mn = Math.round(sec / 60); return mn < 60 ? `${mn} dəq` : `${Math.floor(mn / 60)} s ${mn % 60} dəq`; };
+const hm = t => new Date(t * 1000).toLocaleTimeString('az', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Baku' });
+const stat = (icon, label, value, cls = '') => `<div class="st ${cls}"><div class="l">${ic(icon, 'sm')}${label}</div><div class="n num" style="font-size:20px">${value}</div></div>`;
+const kv = (k, v) => v == null || v === '' ? '' : `<div class="kv"><span>${k}</span><b class="num">${esc(v)}</b></div>`;
+views.unit = async id => {
+  if (!UV.date || UV.unit !== id) { UV.date = today(); UV.unit = id; }
+  loading('Maşın');
+  const [r] = await Promise.all([get(`gps/day?unit=${encodeURIComponent(id)}&date=${UV.date}`), loadLeaflet()]);
+  const u = r.unit, d = r.day, st = unitState(u, r.now), isToday = UV.date === today();
+  // Səfər və dayanacaqlar bir zaman xəttində
+  const line = [...d.stops.map((x, i) => ({ ...x, stop: i + 1 })), ...d.trips].sort((a, b) => a.from - b.from);
+  page({
+    title: esc(unitTitle(u)),
+    body: `<div class="card" style="display:flex;align-items:center;gap:10px;padding:12px 14px">
+        <span class="badge" style="background:color-mix(in srgb, ${st.color} 14%, #fff);color:${st.color}">${esc(st.text)}</span>
+        <div style="flex:1;min-width:0;font-size:12.5px;color:var(--muted)">${esc(u.address || 'ünvan tapılmadı')}</div>
+        <a href="https://www.google.com/maps/search/?api=1&query=${u.lat},${u.lon}" target="_blank" rel="noopener" style="font-size:12px;font-weight:700;color:var(--green);white-space:nowrap">Xəritədə aç</a>
+      </div>
+      <div class="sec"><h2>Günlük yol</h2><input type="date" id="udate" value="${UV.date}" max="${today()}" class="dateinp"></div>
+      <div id="umap" class="mapframe"></div>
+      <div class="statg" style="margin-top:12px">
+        ${stat('truck', 'Gedilən yol', d.km + ' km', 'accent')}
+        ${stat('clock', 'Hərəkətdə', dur(d.moveSec))}
+        ${stat('pin', 'Dayanacaq', `${d.stops.length} · ${dur(d.stopSec)}`)}
+        ${stat('alert', 'Maks. sürət', d.maxSpeed + ' km/s', d.maxSpeed > 110 ? 'debt' : '')}
+        ${u.ignParam ? stat('rotate', 'Mühərrik işləyib', dur(d.engineSec)) + stat('coin', 'Boş işləmə', dur(d.idleSec), d.idleSec > 3600 ? 'debt' : '') : ''}
+      </div>
+      <div class="sec"><h2>${isToday ? 'Bu gün' : dlabel(UV.date)} — səfərlər və dayanacaqlar</h2><a>${d.points} siqnal</a></div>
+      <div class="card">${line.map(x => x.stop
+        ? lrow(`<b style="font-size:12px">${x.stop}</b>`, `${hm(x.from)} – ${hm(x.to)} · dayanıb ${dur(x.to - x.from)}`, x.address || 'ünvan tapılmadı', chev, 'stop', x.stop - 1, 'background:var(--amber);color:#fff')
+        : lrow(ic('truck', 'sm'), `${hm(x.from)} – ${hm(x.to)} · ${x.km} km`, `yolda ${dur(x.to - x.from)} · maks. ${x.maxSpeed} km/s`, '', '', '', 'background:var(--green);color:#fff')).join('')
+        || '<div class="empty">Bu gün üçün Wialon-da məlumat yoxdur</div>'}</div>
+      <div class="sec"><h2>Maşının göstəriciləri</h2><a>Wialon</a></div>
+      <div class="card" style="padding:4px 14px">
+        ${kv('Dövlət nömrəsi', u.name)}${kv('Marka', u.model)}${kv('Sürücü', u.staff_name)}${kv('Zona', u.zone_id ? zn(u.zone_id) : '')}
+        ${kv('Mühərrik (açar)', u.ignition == null ? '' : u.ignition ? 'işləyir' : 'sönülü')}
+        ${kv('Akkumulyator', u.voltage != null ? u.voltage + ' V' + (u.voltage < 11.8 ? ' — zəifdir' : '') : '')}
+        ${kv('Yürüş (odometr)', u.odometer != null ? u.odometer.toLocaleString('az') + ' km' : '')}
+        ${kv('Motosaat', u.engineHours != null ? u.engineHours.toLocaleString('az') + ' saat' : '')}
+        ${kv('GPS peykləri', u.sats)}${kv('GSM siqnalı', u.gsm)}${kv('Hündürlük', u.alt != null ? u.alt + ' m' : '')}
+        ${kv('Son siqnal', u.time ? tlabel(u.time * 1000) : '')}
+      </div>`,
+    a: { stop: i => { const x = d.stops[i]; UV.map.setView([x.lat, x.lon], 16); UV.stops[i].openPopup(); $('#umap').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } },
+  });
+  $('#udate').onchange = e => { if (e.target.value) { UV.date = e.target.value; render(); } };
+  UV.map?.remove();
+  UV.map = mkMap('umap', r.tiles);
+  const green = getComputedStyle(document.documentElement).getPropertyValue('--green').trim() || '#0f7a45';
+  if (d.track.length > 1) L.polyline(d.track, { color: green, weight: 4, opacity: .85 }).addTo(UV.map);
+  UV.stops = d.stops.map((x, i) => L.marker([x.lat, x.lon], { icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -10], html: `<div class="smark">${i + 1}</div>` }) })
+    .addTo(UV.map).bindPopup(`<b>Dayanacaq ${i + 1}</b><br>${hm(x.from)} – ${hm(x.to)} · ${dur(x.to - x.from)}<br>${esc(x.address || '')}`));
+  if (u.lat != null && isToday) L.marker([u.lat, u.lon], { zIndexOffset: 500, icon: L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 18], html: `<div class="umark" style="background:${st.color}">${ic('truck', 'sm')}</div>` }) }).addTo(UV.map);
+  const pts = d.track.length ? d.track : u.lat != null ? [[u.lat, u.lon]] : [];
+  if (pts.length) UV.map.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
 };
 
 // ── daha çox, idarəetmə ─────────────────────────────────────────────────────

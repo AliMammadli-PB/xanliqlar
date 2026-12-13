@@ -231,3 +231,7 @@ button,[data-act]{cursor:pointer}
 .ulabel{position:absolute;top:38px;left:50%;transform:translateX(-50%);background:#fff;color:var(--ink);font:700 10.5px/1.2 inherit;padding:2px 6px;border-radius:6px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .leaflet-popup-content{font-size:12.5px;line-height:1.5;margin:11px 13px}
 .leaflet-container{font-family:inherit}
+.smark{width:24px;height:24px;border-radius:50%;background:var(--amber);color:#fff;font:800 11.5px/20px inherit;text-align:center;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.3)}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+.kv:last-child{border-bottom:0}.kv span{color:var(--muted)}.kv b{font-weight:700;text-align:right}
+.dateinp{font:600 13px inherit;color:var(--green-ink);background:var(--green-wash);border:1px solid var(--green-line);border-radius:10px;padding:6px 9px}

@@ -60,6 +60,7 @@ function rateLimit(ip) {
 
 // ── köməkçilər ──────────────────────────────────────────────────────────────
 const { fold, matchZone } = require('./zones');
+const { analyzeDay, sensorValue } = require('./gps-day');
 const detectZone = async address => matchZone(address, await q('SELECT id, name FROM zones WHERE active'));
 const pickDriver = (x, zoneId, date) => x(
   `SELECT s.id, s.name FROM staff s
@@ -107,31 +108,69 @@ async function addAddresses(units) {
   } catch { /* geokoder cavab vermədi */ }
   for (const u of units) if (u.lat != null) u.address = addrCache.get(key(u)) || '';
 }
-async function gpsUnits() {
-  if (wl.data && Date.now() - wl.at < 10000) return wl.data;
+// Sessiya ilə Wialon çağırışı: lazım olanda giriş edir, sessiya bitibsə bir dəfə təkrarlayır
+async function wcall(svc, params) {
   for (let i = 0; i < 2; i++) {
     if (!wl.sid) {
       const l = await wialon('token/login', { token: WIALON_TOKEN });
       if (!l.eid) throw new HttpError(502, 'Wialon girişi alınmadı (token yoxlanılsın)');
       Object.assign(wl, { sid: l.eid, gisSid: l.gis_sid, uid: l.user?.id });
     }
-    const r = await wialon('core/search_items', {
-      spec: { itemsType: 'avl_unit', propName: 'sys_name', propValueMask: '*', sortType: 'sys_name' },
-      force: 1, flags: 1025, from: 0, to: 0,
-    }, wl.sid);
-    if (r.error) { wl.sid = null; continue; } // sessiya bitib → yenidən giriş
-    const units = r.items.map(i => ({ id: String(i.id), name: i.nm, lat: i.pos?.y, lon: i.pos?.x, speed: i.pos?.s ?? 0, course: i.pos?.c, time: i.pos?.t }));
-    for (const u of units) { // dayanma başlanğıcı: maşın eyni yerdə (≈60 m) sürətsiz ilk dəfə görünəndən
-      if (u.lat == null || u.speed > 3) { stopped.delete(u.id); continue; }
-      const s = stopped.get(u.id);
-      if (!s || Math.abs(s.lat - u.lat) > 0.0006 || Math.abs(s.lon - u.lon) > 0.0008) stopped.set(u.id, { lat: u.lat, lon: u.lon, since: u.time });
-      u.stopped_since = stopped.get(u.id).since;
-    }
-    await addAddresses(units);
-    wl.data = units; wl.at = Date.now();
-    return units;
+    const r = await wialon(svc, params, wl.sid);
+    if (r && [1, 8].includes(r.error)) { wl.sid = null; continue; } // sessiya bitib → yenidən giriş
+    if (r && r.error) throw new HttpError(502, 'Wialon xətası: ' + r.error);
+    return r;
   }
   throw new HttpError(502, 'Wialon cavab vermədi');
+}
+const sensOf = (item, type) => Object.values(item.sens || {}).find(z => z.t === type);
+async function gpsUnits() {
+  if (wl.data && Date.now() - wl.at < 10000) return wl.data;
+  // bayraqlar: 1 əsas · 8 əlavə sahələr · 1024 son mesaj/mövqe · 4096 sensorlar · 8192 sayğaclar
+  const r = await wcall('core/search_items', {
+    spec: { itemsType: 'avl_unit', propName: 'sys_name', propValueMask: '*', sortType: 'sys_name' },
+    force: 1, flags: 13321, from: 0, to: 0,
+  });
+  const units = r.items.map(i => {
+    const ign = sensOf(i, 'engine operation'), volt = sensOf(i, 'voltage'), v = volt && sensorValue(volt.p, i.lmsg);
+    return {
+      id: String(i.id), name: i.nm, lat: i.pos?.y, lon: i.pos?.x, speed: i.pos?.s ?? 0, course: i.pos?.c, time: i.pos?.t,
+      sats: i.pos?.sc, alt: i.pos?.z, gsm: i.lmsg?.p?.gsm ?? null,
+      ignition: ign ? sensorValue(ign.p, i.lmsg) : null, ignParam: ign?.p || null,
+      voltage: v != null ? +v.toFixed(2) : null,
+      odometer: i.cnm ?? null, engineHours: i.cneh != null ? Math.round(i.cneh) : null,
+      model: Object.values(i.flds || {}).map(f => [f.n, f.v].filter(Boolean).join(': ')).join(', '),
+    };
+  });
+  for (const u of units) { // dayanma başlanğıcı: maşın eyni yerdə (≈60 m) sürətsiz ilk dəfə görünəndən
+    if (u.lat == null || u.speed > 3) { stopped.delete(u.id); continue; }
+    const s = stopped.get(u.id);
+    if (!s || Math.abs(s.lat - u.lat) > 0.0006 || Math.abs(s.lon - u.lon) > 0.0008) stopped.set(u.id, { lat: u.lat, lon: u.lon, since: u.time });
+    u.stopped_since = stopped.get(u.id).since;
+  }
+  await addAddresses(units);
+  wl.data = units; wl.at = Date.now();
+  return units;
+}
+// Bir maşının bir günü: Wialon mesaj tarixçəsindən iz, səfərlər, dayanacaqlar.
+const dayCache = new Map(); let dayLock = Promise.resolve();
+function gpsDay(unit, date) {
+  const key = unit.id + '|' + date, hit = dayCache.get(key), from = Date.parse(date + 'T00:00:00+04:00') / 1000, now = Math.floor(Date.now() / 1000);
+  if (!from || from > now) throw new HttpError(400, 'Tarix düzgün deyil');
+  const live = from + 86400 > now; // bu gün hələ davam edir → 60 san keş; keçmiş günlər dəyişmir
+  if (hit && (!live || Date.now() - hit.at < 60000)) return hit.data;
+  // ponytail: Wialon mesaj yükləyicisi sessiyada təkdir → sorğular növbə ilə gedir; çox maşında ayrı sessiyalar
+  const run = dayLock.then(async () => {
+    const r = await wcall('messages/load_interval', { itemId: +unit.id, timeFrom: from, timeTo: Math.min(from + 86399, now), flags: 1, flagsMask: 0xFF01, loadCount: 20000 });
+    wcall('messages/unload', {}).catch(() => {});
+    const data = analyzeDay(r.messages || [], { ignParam: unit.ignParam });
+    await addAddresses(data.stops);
+    if (dayCache.size > 200) dayCache.clear();
+    dayCache.set(key, { at: Date.now(), data });
+    return data;
+  });
+  dayLock = run.catch(() => {});
+  return run;
 }
 
 // ── marşrutlar ──────────────────────────────────────────────────────────────
@@ -414,17 +453,28 @@ on('GET', '/api/reports', 'reports', async ({ qs }) => {
 });
 
 // GPS
-on('GET', '/api/gps', 'gps', async ({ u }) => {
-  if (!WIALON_TOKEN) return { configured: false, units: [] };
+// İstifadəçinin görə biləcəyi maşınlar (sürücü yalnız özünü görür)
+async function unitsFor(u) {
   const staff = await q(`SELECT id, name, zone_id, wialon_unit_id FROM staff WHERE active AND wialon_unit_id IS NOT NULL`);
-  let units = (await gpsUnits()).map(un => {
+  const units = (await gpsUnits()).map(un => {
     const s = staff.find(s => s.wialon_unit_id === un.id || fold(s.wialon_unit_id) === fold(un.name));
     return { ...un, staff_id: s?.id, staff_name: s?.name, zone_id: s?.zone_id };
   });
-  if (u.role === 'driver') units = units.filter(un => un.staff_id === u.id); // sürücü yalnız özünü görür
-  // Wialon-un öz xəritəsi (Gurtam Maps): kafellər GIS sessiyası ilə açılır; {z} = 17 − zoom
-  const tiles = wl.gisSid ? `https://render-maps.wialon.com/${WIALON_HOST}/gis_render/{x}_{y}_{z}/${wl.uid}/tile.png?gis_sid=${wl.gisSid}` : null;
-  return { configured: true, units, tiles, now: Math.floor(Date.now() / 1000) };
+  return u.role === 'driver' ? units.filter(un => un.staff_id === u.id) : units;
+}
+// Wialon-un öz xəritəsi (Gurtam Maps): kafellər GIS sessiyası ilə açılır; {z} = 17 − zoom
+const gpsTiles = () => wl.gisSid ? `https://render-maps.wialon.com/${WIALON_HOST}/gis_render/{x}_{y}_{z}/${wl.uid}/tile.png?gis_sid=${wl.gisSid}` : null;
+on('GET', '/api/gps', 'gps', async ({ u }) => {
+  if (!WIALON_TOKEN) return { configured: false, units: [] };
+  const units = await unitsFor(u);
+  return { configured: true, units, tiles: gpsTiles(), now: Math.floor(Date.now() / 1000) };
+});
+on('GET', '/api/gps/day', 'gps', async ({ u, qs }) => {
+  if (!WIALON_TOKEN) throw new HttpError(400, 'Wialon qurulmayıb');
+  const unit = (await unitsFor(u)).find(x => x.id === qs.get('unit'));
+  if (!unit) throw new HttpError(404, 'Maşın tapılmadı');
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(qs.get('date') || '') ? qs.get('date') : new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10);
+  return { unit, date, day: await gpsDay(unit, date), tiles: gpsTiles(), now: Math.floor(Date.now() / 1000) };
 });
 
 // İdarəetmə (yalnız super admin)
