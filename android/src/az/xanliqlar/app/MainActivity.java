@@ -31,7 +31,8 @@ public class MainActivity extends Activity {
     static final String HOME = BuildConfig.HOME;
     static final Uri HOME_URI = Uri.parse(HOME);
     private static final int REQUEST_MEDIA = 1, REQUEST_NOTIFY = 2;
-    private static final String CHANNEL = "xan";
+    static volatile boolean visible;   // ekran açıqdır → arxa fon xidməti (LinkService) bildiriş göstərmir
+    private boolean inCall;
     private static final java.util.Map<String, String> MIME = new java.util.HashMap<>();
     static {
         String[] m = { "html", "text/html", "js", "text/javascript", "css", "text/css", "json", "application/json", "svg", "image/svg+xml",
@@ -135,6 +136,73 @@ public class MainActivity extends Activity {
         });
 
         if (state == null) web.loadUrl(HOME); else web.restoreState(state);
+        LinkService.sync(this);
+        askBackground();
+        fromCall(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        fromCall(intent);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+        LinkService.cancelCall(this);   // zəngi bundan sonra tətbiqin öz ekranı göstərir və çaldırır
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Ekran bağlananda veb tərəf tam dayanmalıdır: əks halda görünməyən WebView serverlə kanalı tutub saxlayır və
+        // yenidən açılan tətbiqə gələn zəngi "udur". Bundan sonra bildirişləri arxa fon xidməti göstərir.
+        ((android.view.ViewGroup) web.getParent()).removeView(web);
+        web.destroy();
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onStop() {
+        visible = false;
+        super.onStop();
+    }
+
+    /** Gələn zəng bildirişindən açılıb: kilidli ekranın üstündə görünür. Zəng bitəndə (və ya 70 saniyəyə başlamasa) bu hüquq geri alınır. */
+    private void fromCall(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra("call", false)) return;
+        intent.removeExtra("call");
+        overLock(true);
+        web.postDelayed(new Runnable() {
+            @Override
+            public void run() { if (!inCall) overLock(false); }
+        }, 70000);
+    }
+
+    private void overLock(boolean on) {
+        if (android.os.Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(on); setTurnScreenOn(on); }
+        else if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+    }
+
+    /**
+     * Arxa fonda zəng qəbulu üçün iki sistem icazəsi, hər açılışda ən çoxu biri və hər biri yalnız bir dəfə soruşulur:
+     * 1) batareya qənaəti bağlantını kəsməsin; 2) Android 14+: kilidli ekranda gələn zəng tam ekran açılsın.
+     */
+    private void askBackground() {
+        if (android.os.Build.VERSION.SDK_INT < 23 || Session.get(this, "token").isEmpty()) return;
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        try {
+            if (!prefs.getBoolean("asked_battery", false) && !((android.os.PowerManager) getSystemService(Context.POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName())) {
+                prefs.edit().putBoolean("asked_battery", true).apply();
+                startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
+            } else if (android.os.Build.VERSION.SDK_INT >= 34 && !prefs.getBoolean("asked_fullscreen", false)
+                    && !((android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).canUseFullScreenIntent()) {
+                prefs.edit().putBoolean("asked_fullscreen", true).apply();
+                startActivity(new Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:" + getPackageName())));
+            }
+        } catch (Exception e) { /* bu cihazda belə pəncərə yoxdur */ }
     }
 
     @Override
@@ -172,30 +240,12 @@ public class MainActivity extends Activity {
     }
 
     private void askNotifications() {
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
-            android.app.NotificationChannel ch = new android.app.NotificationChannel(CHANNEL, "Sifariş və zənglər", android.app.NotificationManager.IMPORTANCE_HIGH);
-            ((android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).createNotificationChannel(ch);
-        }
+        LinkService.channels(this);
         if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                 && !getPreferences(MODE_PRIVATE).getBoolean("asked_notify", false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("asked_notify", true).apply();   // bir dəfə soruşulur
             requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, REQUEST_NOTIFY);
         }
-    }
-
-    /** Android Keystore-dakı AES açarı (cihazdan çıxarıla bilmir). Giriş tokeni onunla şifrələnib saxlanır. */
-    private javax.crypto.SecretKey secretKey() throws Exception {
-        java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
-        ks.load(null);
-        if (!ks.containsAlias("xan-session")) {
-            javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            g.init(new android.security.keystore.KeyGenParameterSpec.Builder("xan-session",
-                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
-            g.generateKey();
-        }
-        return (javax.crypto.SecretKey) ks.getKey("xan-session", null);
     }
 
     private void openExternal(String url) {
@@ -235,46 +285,28 @@ public class MainActivity extends Activity {
 
     /** Veb tətbiq quraşdırılmış versiyanı buradan oxuyur (Ayarlar → yeniləmə). */
     class Bridge {
-        /** Şifrələnmiş anbar (Keystore AES-256-GCM): dəyər boşdursa silinir. */
+        /** Şifrələnmiş anbar (Session). Giriş açarı dəyişəndə arxa fon xidməti başlayır və ya dayanır. */
         @JavascriptInterface
         public void secureSet(String name, String value) {
-            if (name == null || !name.matches("[a-z]{1,20}")) return;
-            android.content.SharedPreferences.Editor e = getSharedPreferences("secure", MODE_PRIVATE).edit();
-            try {
-                if (value == null || value.isEmpty()) e.remove(name);
-                else {
-                    javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
-                    c.init(javax.crypto.Cipher.ENCRYPT_MODE, secretKey());
-                    e.putString(name, android.util.Base64.encodeToString(c.getIV(), android.util.Base64.NO_WRAP) + ":"
-                        + android.util.Base64.encodeToString(c.doFinal(value.getBytes("UTF-8")), android.util.Base64.NO_WRAP));
-                }
-            } catch (Exception x) { e.remove(name); }   // açar yaradıla bilmədi → açıq mətn saxlanmır, növbəti açılışda yenidən giriş
-            e.apply();
+            Session.set(MainActivity.this, name, value);
+            if (!"token".equals(name)) return;
+            LinkService.sync(MainActivity.this);
+            if (value != null && !value.isEmpty()) runOnUiThread(new Runnable() {
+                @Override
+                public void run() { askBackground(); }
+            });
         }
 
         @JavascriptInterface
-        public String secureGet(String name) {
-            try {
-                String[] p = getSharedPreferences("secure", MODE_PRIVATE).getString(name, "").split(":");
-                if (p.length != 2) return "";
-                javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
-                c.init(javax.crypto.Cipher.DECRYPT_MODE, secretKey(), new javax.crypto.spec.GCMParameterSpec(128, android.util.Base64.decode(p[0], android.util.Base64.NO_WRAP)));
-                return new String(c.doFinal(android.util.Base64.decode(p[1], android.util.Base64.NO_WRAP)), "UTF-8");
-            } catch (Exception x) { return ""; }
-        }
+        public String secureGet(String name) { return Session.get(MainActivity.this, name); }
 
-        /** Sistem bildirişi (tətbiq arxa fonda olanda yeni sifariş / gələn zəng). Toxunanda tətbiq açılır. */
+        /** Bu qabıqda arxa fon xidməti var: tətbiq görünməyəndə zəng və sifariş bildirişini o göstərir (veb tərəf təkrarlamır). */
         @JavascriptInterface
-        public void notify(String title, String text, String tag) {
-            if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
-            android.app.PendingIntent open = android.app.PendingIntent.getActivity(MainActivity.this, 0,
-                new Intent(MainActivity.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), android.app.PendingIntent.FLAG_IMMUTABLE);
-            android.app.Notification.Builder b = android.os.Build.VERSION.SDK_INT >= 26
-                ? new android.app.Notification.Builder(MainActivity.this, CHANNEL) : new android.app.Notification.Builder(MainActivity.this);
-            b.setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title).setContentText(text)
-                .setStyle(new android.app.Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open);
-            ((android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).notify(tag == null ? "" : tag, 1, b.build());
-        }
+        public boolean bg() { return true; }
+
+        /** Sistem bildirişi. Toxunanda tətbiq açılır. */
+        @JavascriptInterface
+        public void notify(String title, String text, String tag) { LinkService.message(MainActivity.this, title, text, tag); }
 
         /** Toxunuş titrəməsi: 0 yüngül, 1 uğur, 2 xəbərdarlıq. Sistemin "toxunuş titrəməsi" ayarına tabedir, icazə tələb etmir. */
         @JavascriptInterface
@@ -311,6 +343,8 @@ public class MainActivity extends Activity {
                     AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                     am.setMode(mode < 0 ? AudioManager.MODE_NORMAL : AudioManager.MODE_IN_COMMUNICATION);
                     am.setSpeakerphoneOn(mode == 1);
+                    inCall = mode >= 0;
+                    if (mode < 0) overLock(false);
                     // zəng zamanı ekran sönməsin
                     if (mode < 0) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     else getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

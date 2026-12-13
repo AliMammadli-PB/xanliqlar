@@ -4,6 +4,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />   <!-- bağlantı qayıdanda dərhal sinxron -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />     <!-- yeni sifariş / gələn zəng bildirişi (Android 13+) -->
+    <!-- Arxa fon xidməti: tətbiq bağlı olanda gələn zəng və yeni sifariş (LinkService) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />                 <!-- kilidli ekranda gələn zəng -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />  <!-- batareya qənaəti bağlantını kəsməsin -->
     <!-- Daxili səsli/görüntülü zəng (WebRTC) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -20,5 +26,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".LinkService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

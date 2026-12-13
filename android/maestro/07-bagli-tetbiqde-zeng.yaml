@@ -1,0 +1,40 @@
+# Tətbiq bağlı olanda gələn zəng: arxa fon xidməti (LinkService) sistem bildirişi göstərir, toxunanda cavab ekranı açılır.
+# İkinci hesab (LOGIN2/PW2) sınaq serverindən cihazdakı hesaba (LOGIN/PW) zəng edir. Cihazda bildiriş icazəsi verilməlidir.
+appId: az.xanliqlar.app
+---
+- setAirplaneMode: disabled
+- launchApp:
+    clearState: true
+    permissions:
+      notifications: allow
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 30000
+- runFlow: alt/giris.yaml
+# tətbiqdən çıxış (ekran bağlanır, hesab qalır)
+- pressKey: back
+- extendedWaitUntil:
+    notVisible: ".*Bu gün yığılan.*"
+    timeout: 10000
+- runScript:
+    file: alt/server.js
+    env:
+      BASE: ${BASE}
+      LOGIN: ${LOGIN2}
+      PW: ${PW2}
+      TO_LOGIN: ${LOGIN}
+      TO_PW: ${PW}
+      ACTION: call
+- extendedWaitUntil:
+    visible: ".*Zəng gəlir.*"
+    timeout: 15000
+- takeScreenshot: 28-bagli-zeng-bildiris
+- tapOn: ".*Zəng gəlir.*"
+- extendedWaitUntil:
+    visible: "Cavab ver"
+    timeout: 20000
+- takeScreenshot: 29-bagli-zeng-ekran
+- tapOn: "Rədd et"
+- extendedWaitUntil:
+    notVisible: "Cavab ver"
+    timeout: 10000

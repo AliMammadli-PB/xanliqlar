@@ -13,6 +13,7 @@ views.sync = () => {
     title: 'Sinxronizasiya',
     body: `
       <div class="card syncst s-${st}"><span class="dot"></span><div><b>${SYNC_TEXT[st][0]}</b><p>${SYNC_TEXT[st][1]}</p></div></div>
+      ${DB.failed ? `<div class="card syncst s-failed" style="margin-top:12px"><span class="dot"></span><div><b>Yaddaş xətası</b><p>Cihazın bazasına yazmaq alınmır. Göndərilməmiş əməliyyatlar ehtiyat jurnalda saxlanır; telefonda yer boşaldın.</p></div></div>` : ''}
       <dl class="ledger" style="margin-top:12px">
         <div><dt>Gözləyən əməliyyat</dt><dd class="num">${S.outbox.length - failed.length}</dd></div>
         <div><dt>Alınmayan əməliyyat</dt><dd class="num ${failed.length ? 'debt' : ''}">${failed.length}</dd></div>

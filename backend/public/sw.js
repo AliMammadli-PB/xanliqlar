@@ -1,5 +1,5 @@
 // Tətbiq qabığı: əvvəl şəbəkə, sonra offline keş. API və APK bu keşdən keçmir.
-const CACHE = 'xan-shell-v110';
+const CACHE = 'xan-shell-v111';
 const SHELL = ['./', ...['core', 'db', 'net', 'shell', 'orders', 'customers', 'finance', 'reports', 'map', 'admin', 'calls', 'sync', 'main'].map(n => 'js/' + n + '.js'), 'app.css', 'icon.svg', 'logo.png', 'manifest.webmanifest', 'fonts/sans.woff2', 'fonts/sans-bold.woff2',
   ...['overview', 'orders', 'customers', 'more', 'wallet', 'debt', 'headset', 'staff', 'zones', 'settings', 'map', 'route', 'phone', 'video', 'transit', 'bottle'].map(n => 'art/r105/' + n + '.webp')];
 self.addEventListener('install', event => {

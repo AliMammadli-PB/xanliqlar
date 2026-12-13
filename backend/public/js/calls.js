@@ -21,7 +21,7 @@ async function rtcLoop() {
 }
 function ring(on, incoming) {
   clearInterval(RTC.ringT); RTC.ringT = null; navigator.vibrate?.(0);
-  if (!on) return;
+  if (!on || (incoming && document.hidden && nativeBg())) return; // tətbiq görünmür → sistemin zəng melodiyası çalır (LinkService)
   const beep = () => { try {
     const ctx = RTC.ac || (RTC.ac = new AudioContext()), o = ctx.createOscillator(), g = ctx.createGain();
     ctx.resume(); o.frequency.value = incoming ? 880 : 440; g.gain.value = .15; o.connect(g).connect(ctx.destination);
@@ -56,7 +56,7 @@ async function callStart(peer, name, video) {
   callUI();
   const r = await sig('invite', { video });
   if (!RTC.call) return;
-  if (r.online === false) return callClose(`${name} hazırda tətbiqdə deyil — ona buraxılmış zəng kimi görünəcək`);
+  if (r.online === false) return callClose(`${name} hazırda əlçatan deyil — ona buraxılmış zəng kimi görünəcək`);
   ring(true, false);
   RTC.noAns = setTimeout(() => { sig('end'); callClose('Cavab verilmədi'); }, 40000);
 }
@@ -66,7 +66,7 @@ async function rtcEvent(e) {
     if (c) return http('POST', 'rtc/signal', { to: e.from, call: e.call, type: 'busy' }).catch(() => {});
     RTC.call = { id: e.call, peer: e.from, name: e.name, video: !!e.data?.video, out: false, state: 'ringing' };
     ring(true, true); callUI(); sig('ringing');
-    if (document.hidden) shellNotify('Zəng gəlir', e.name + (e.data?.video ? ' · görüntülü zəng' : ' · səsli zəng'), 'call');
+    if (document.hidden && !nativeBg()) shellNotify('Zəng gəlir', e.name + (e.data?.video ? ' · görüntülü zəng' : ' · səsli zəng'), 'call');
     RTC.noAns = setTimeout(() => callClose('Buraxılmış zəng: ' + e.name), 45000);
     return;
   }
@@ -150,14 +150,14 @@ views.talk = async (_, current) => {
   const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${art(icon === 'phone' || icon === 'video' ? icon : '', icon)}</button>`;
   page({
     title: 'Daxili zəng',
-    body: `<div class="sec"><h2>İşçilər</h2><span>${r.peers.filter(p => p.online).length} nəfər tətbiqdədir</span></div>
-      <div class="card list">${r.peers.map(p => lrow(esc(initials(p.name)), p.name, `${ROLE[p.role]} · ${p.online ? 'tətbiqdədir' : 'tətbiqdə deyil'}`,
+    body: `<div class="sec"><h2>İşçilər</h2><span>${r.peers.filter(p => p.online).length} nəfər əlçatandır</span></div>
+      <div class="card list">${r.peers.map(p => lrow(esc(initials(p.name)), p.name, `${ROLE[p.role]} · ${p.online ? 'əlçatandır' : 'əlçatan deyil'}`,
         cbtn('audio', 'phone', p.id, 'Səsli zəng') + cbtn('video', 'video', p.id, 'Görüntülü zəng') + (p.phone ? `<a class="iconbtn cbtn" href="tel:${esc(p.phone)}" aria-label="Telefonla zəng">${ic('callout', 'sm')}</a>` : ''),
         '', '', p.online ? 'on' : '')).join('') || '<div class="empty">Başqa işçi yoxdur — "İşçilər" bölməsindən əlavə edin</div>'}</div>
       <div class="sec"><h2>Son zənglər</h2></div>
       <div class="card list">${r.history.map(h => lrow(ic(h.video ? 'video' : 'phone', 'sm'), h.peer_name, `${h.outgoing ? 'Gedən' : 'Gələn'} · ${status(h)} · ${tlabel(h.created_at)}`, next,
         h.video ? 'video' : 'audio', h.peer_id, h.status === 'missed' && !h.outgoing ? 'bad' : '')).join('') || '<div class="empty">Hələ zəng olmayıb</div>'}</div>
-      <p class="hint">Zəng internet üzərindən gedir və pulsuzdur. Qarşı tərəfin tətbiqi açıq olmalıdır — bağlıdırsa, zəng ona buraxılmış kimi görünür.</p>`,
+      <p class="hint">Zəng internet üzərindən gedir və pulsuzdur. Qarşı tərəfin tətbiqi bağlı olsa da zəng ona çatır (Android tətbiqi, hesaba giriş edilib). Telefonu sönülü və ya internetsizdirsə, zəng buraxılmış kimi görünür.</p>`,
     a: { audio: id => callStart(id, name(id), false), video: id => callStart(id, name(id), true) },
   });
 };

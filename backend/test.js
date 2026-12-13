@@ -1,9 +1,9 @@
 'use strict';
 // Uçdan-uca yoxlama: işləyən serverə qarşı (boş test bazası). BASE, ADMIN_PASS mühit dəyişənləri.
-const assert = require('assert');
+const assert = require('assert'), crypto = require('crypto');
 const BASE = process.env.BASE || 'http://127.0.0.1:3046';
 async function call(token, method, path, body, extra = {}) {
-  const r = await fetch(`${BASE}/api/${path}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(`${BASE}/api/${path}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(token && method !== 'GET' ? { 'X-Op-Id': crypto.randomUUID() } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 const ok = async (...a) => { const r = await call(...a); assert.equal(r.status, 200, `${a[1]} ${a[2]} → ${r.status} ${JSON.stringify(r.data)}`); return r.data; };
@@ -110,6 +110,45 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
   await ok(seller, 'POST', 'payments', { customer_id: c.id, amount: 1 });
   const ev = (await poll).data.events;
   assert(ev.some(e => e.type === 'data' && e.path === 'payments'), 'real vaxt hadisəsi gəlməlidir');
+
+  // eyni əməliyyat paralel iki dəfə gəlsə bir dəfə icra olunur (ikincisi birincini gözləyir)
+  const op3 = { 'X-Op-Id': crypto.randomUUID() }, exp = { category: 'Paralel', amount: 1 };
+  const [e1, e2] = await Promise.all([call(driver, 'POST', 'expenses', exp, op3), call(driver, 'POST', 'expenses', exp, op3)]);
+  assert.equal(e1.status, 200); assert.equal(e2.status, 200); assert.deepEqual(e1.data, e2.data);
+  assert.equal((await ok(driver, 'GET', 'cash')).moves.filter(m => m.title === 'Paralel').length, 1, 'paralel təkrar bir xərc yaratmalıdır');
+  // rədd edilən əməliyyat heç bir iz qoymur (tranzaksiya geri qayıdır): yarımçıq müştəri yaranmır
+  const before2 = (await ok(seller, 'GET', 'customers')).counts.total;
+  assert.equal((await call(seller, 'POST', 'customers', { name: '' })).status, 400);
+  assert.equal((await ok(seller, 'GET', 'customers')).counts.total, before2);
+
+  // arxa fon kanalı (APK xidməti): zəng dəvəti tətbiq bağlı olanda da çatır; öz dəyişikliyim öz telefonuma bildiriş vermir
+  const bgPoll = call(driver, 'GET', 'rtc/poll?ch=bg');
+  await new Promise(r => setTimeout(r, 300));
+  const me = (await ok(driver, 'GET', 'bootstrap')).user.id, callId = crypto.randomUUID();
+  assert.equal((await ok(seller, 'POST', 'rtc/signal', { to: me, call: callId, type: 'invite', data: { video: false } })).online, true, 'yalnız arxa fon kanalı açıq olanda da əlçatandır');
+  assert((await bgPoll).data.events.some(e => e.type === 'invite' && e.call === callId), 'dəvət arxa fon kanalına çatmalıdır');
+  assert((await ok(driver, 'GET', 'rtc/poll')).events.some(e => e.type === 'invite' && e.call === callId), 'tətbiq açılanda eyni dəvəti öz kanalından alır');
+  await ok(seller, 'POST', 'rtc/signal', { to: me, call: callId, type: 'end' });
+  assert((await ok(driver, 'GET', 'rtc/poll?ch=bg')).events.some(e => e.type === 'end'), 'zəngin bitməsi də arxa fon kanalına çatır');
+  const bg2 = call(driver, 'GET', 'rtc/poll?ch=bg');
+  await new Promise(r => setTimeout(r, 300));
+  await ok(driver, 'POST', 'expenses', { category: 'Öz', amount: 1 });
+  await ok(seller, 'POST', 'payments', { customer_id: c.id, amount: 1 });
+  const ev2 = (await bg2).data.events.filter(e => e.type === 'data');
+  assert(ev2.length && ev2.every(e => e.by !== me), 'öz dəyişikliyim arxa fon kanalına getmir');
+
+  // üst-üstə düşən sorğular: köhnəsi boş qayıdır, hadisə yenisinə dərhal çatır; əlaqəsi kəsilmiş sorğu hadisəni udmur
+  const oldPoll = call(driver, 'GET', 'rtc/poll?ch=bg');
+  await new Promise(r => setTimeout(r, 200));
+  const newPoll = call(driver, 'GET', 'rtc/poll?ch=bg'), t0 = Date.now();
+  assert.deepEqual((await oldPoll).data.events, []);
+  await ok(seller, 'POST', 'rtc/signal', { to: me, call: callId, type: 'end' });
+  assert((await newPoll).data.events.some(e => e.type === 'end')); assert(Date.now() - t0 < 5000, 'hadisə gecikməməlidir');
+  const ac = new AbortController();
+  fetch(`${BASE}/api/rtc/poll?ch=bg`, { headers: { Authorization: 'Bearer ' + driver }, signal: ac.signal }).catch(() => {});
+  await new Promise(r => setTimeout(r, 200)); ac.abort(); await new Promise(r => setTimeout(r, 200));
+  await ok(seller, 'POST', 'rtc/signal', { to: me, call: callId, type: 'end' });
+  assert((await ok(driver, 'GET', 'rtc/poll?ch=bg')).events.some(e => e.type === 'end'), 'kəsilmiş bağlantı hadisəni itirməməlidir');
 
   const ice = await ok(driver, 'GET', 'rtc/ice');
   assert(ice.iceServers.length >= 1 && ice.iceServers[0].urls.length, 'ICE serverləri');

@@ -1,33 +1,51 @@
 'use strict';
 // ── yerli baza (IndexedDB) ──────────────────────────────────────────────────
 // Biznes məlumatı (müştərilər, sifarişlər, keş, göndərilməmiş əməliyyatlar) IndexedDB-də saxlanır və hər hesab üçün
-// ayrıdır: açar = "<istifadəçi id>|<ad>". Yaddaşda güzgü var ki, oxuma sinxron olsun; hər yazı dərhal bazaya gedir,
-// ona görə tətbiq bağlananda və ya telefon yenidən başlayanda heç nə itmir.
-// localStorage yalnız cihaz ayarları üçündür (tema, xəritə növü, son istifadəçinin id-si).
-const DB = { mem: new Map(), idb: null };
-DB.ready = new Promise(resolve => {
-  let req;
-  try { req = indexedDB.open('xanliqlar', 1); } catch { return resolve(); }
-  req.onupgradeneeded = () => req.result.createObjectStore('kv');
-  req.onerror = () => resolve(); // baza açılmadı (məxfi rejim) → yalnız yaddaşda işləyir
-  req.onsuccess = () => {
-    DB.idb = req.result;
-    const tx = DB.idb.transaction('kv'), st = tx.objectStore('kv'), keys = st.getAllKeys(), vals = st.getAll();
-    tx.oncomplete = () => { keys.result.forEach((k, i) => DB.mem.set(k, vals.result[i])); resolve(); };
-    tx.onerror = tx.onabort = () => resolve();
-  };
+// ayrıdır: açar = "<istifadəçi id>|<ad>". Yaddaşda güzgü var ki, oxuma sinxron olsun; hər yazı dərhal bazaya gedir.
+// Göndərilməmiş əməliyyatlar əlavə olaraq localStorage-dakı jurnala da yazılır (net.js, saveOutbox): iki müstəqil anbar.
+// localStorage-da bundan başqa yalnız cihaz ayarları var (tema, xəritə növü, son istifadəçinin id-si).
+const DB = { mem: new Map(), idb: null, failed: false, chain: Promise.resolve() };
+function openDb() {
+  return new Promise(resolve => {
+    let req;
+    try { req = indexedDB.open('xanliqlar', 1); } catch { return resolve(null); }
+    req.onupgradeneeded = () => req.result.createObjectStore('kv');
+    req.onerror = req.onblocked = () => resolve(null); // baza açılmadı (məxfi rejim, yer yoxdur)
+    req.onsuccess = () => {
+      const d = req.result;
+      d.onclose = d.onversionchange = () => { d.close(); if (DB.idb === d) DB.idb = null; }; // sistem bazanı bağladı → növbəti yazıda yenidən açılır
+      resolve(d);
+    };
+  });
+}
+DB.ready = openDb().then(d => new Promise(resolve => {
+  if (!(DB.idb = d)) return resolve();
+  const tx = d.transaction('kv'), st = tx.objectStore('kv'), keys = st.getAllKeys(), vals = st.getAll();
+  tx.oncomplete = () => { keys.result.forEach((k, i) => DB.mem.set(k, vals.result[i])); resolve(); };
+  tx.onerror = tx.onabort = () => resolve();
+}));
+const dbPut = (k, v) => new Promise((ok, fail) => {
+  const tx = DB.idb.transaction('kv', 'readwrite', { durability: 'strict' }), st = tx.objectStore('kv');
+  v === undefined ? st.delete(k) : st.put(v, k);
+  tx.oncomplete = ok; tx.onerror = tx.onabort = () => fail(tx.error || new Error('yazılmadı'));
 });
-DB.write = (k, v) => {
-  try {
-    const st = DB.idb?.transaction('kv', 'readwrite', { durability: 'strict' }).objectStore('kv');
-    if (st) v === undefined ? st.delete(k) : st.put(v, k);
-  } catch (e) { console.warn('db', e); }
-};
+// Yazılar sıra ilə gedir və nəticəsi yoxlanır (tranzaksiya diskə düşənədək). Alınmasa baza yenidən açılıb bir dəfə təkrarlanır;
+// yenə alınmasa false qaytarır və DB.onfail çağırılır — heç bir yazı xətası səssiz keçmir.
+DB.write = (k, v) => DB.chain = DB.chain.then(async () => {
+  for (let i = 0; i < 2; i++) {
+    try {
+      if (!DB.idb && !(DB.idb = await openDb())) throw new Error('baza açılmır');
+      await dbPut(k, v); DB.failed = false; return true;
+    } catch (e) { console.warn('db', e); try { DB.idb?.close(); } catch { /* artıq bağlıdır */ } DB.idb = null; }
+  }
+  DB.failed = true; DB.onfail?.(k);
+  return false;
+});
 const kv = {
   key: k => (S.uid || '-') + '|' + k,
   get: (k, d) => { const v = DB.mem.get(kv.key(k)); return v === undefined ? d : v; },
-  set: (k, v) => { DB.mem.set(kv.key(k), v); DB.write(kv.key(k), v); },
-  del: k => { DB.mem.delete(kv.key(k)); DB.write(kv.key(k)); },
+  set: (k, v) => { DB.mem.set(kv.key(k), v); return DB.write(kv.key(k), v); },
+  del: k => { DB.mem.delete(kv.key(k)); return DB.write(kv.key(k)); },
 };
 
 // Giriş açarı (token): APK-da Android Keystore ilə şifrələnmiş anbarda, brauzerdə localStorage-da

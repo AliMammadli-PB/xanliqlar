@@ -2,7 +2,7 @@
 
 ## Ünvanlar
 - Tətbiq / admin panel: https://xanliqlar.az/app/ (brauzerdə admin panel, telefonda APK — eyni sistem)
-- APK: https://xanliqlar.az/app/releases/xanliqlar-1.1.0.apk (Ayarlar → "Android tətbiqini yüklə")
+- APK: https://xanliqlar.az/app/releases/xanliqlar-1.1.1.apk (Ayarlar → "Android tətbiqini yüklə")
 - Köhnə sayt və köhnə admin (xanliqlar.az) dəyişməyib, paralel işləyir.
 
 ## Server (`ssh pos`)
@@ -40,13 +40,20 @@ Sınaq quruluşu: `./gradlew assembleStaging` — emulyatordan `10.0.2.2:3046` �
 ## Oflayn iş və sinxronizasiya
 - Cihazda IndexedDB bazası var, hər hesab üçün ayrıca: müştərilər və −14…+21 günün sifarişləri (`GET /api/sync`), son açılan ekranların keşi, göndərilməmiş əməliyyatlar.
 - İnternetsiz işləyən əməliyyatlar: sifariş yaratmaq, çatdırmaq, ödəniş, xərc, müştəri yaratmaq/dəyişmək. Onlar növbəyə düşür, bağlantı qayıdanda sıra ilə göndərilir (30 saniyədən bir də cəhd olunur).
-- Hər əməliyyatın unikal `X-Op-Id` başlığı var; server onu `ops` cədvəlində saxlayır və təkrar gələndə ikinci dəfə icra etmir.
+- Hər əməliyyatın unikal `X-Op-Id` başlığı var; server onu `ops` cədvəlində saxlayır və təkrar gələndə ikinci dəfə icra etmir. Qeyd, dəyişiklik və saxlanan cavab bir tranzaksiyadadır: server yarıda dayansa hər şey geri qayıdır və cihaz sonra yenidən göndərir (yarımçıq və ya ilişmiş əməliyyat qalmır).
+- Göndərilməmiş əməliyyatlar cihazda iki müstəqil yerdə saxlanır (IndexedDB + localStorage jurnalı); hər yazının nəticəsi yoxlanır, alınmasa istifadəçiyə xəbər verilir. Hesab dəyişəndə yarımçıq sorğuların cavabı atılır, hər hesabın növbəsi özündə qalır.
 - Toqquşma: sifariş başqa cihazda artıq çatdırılıbsa və ya müştəri o vaxtdan dəyişibsə server 409 qaytarır. Belə əməliyyat silinmir — Daha çox → Sinxronizasiya ekranında "Yenidən cəhd / Mənim variantımı yaz / Ləğv et" seçilir.
 - Bu cihazda ilk giriş üçün internet lazımdır; sonra tətbiq internetsiz də açılır. Giriş açarı APK-da Android Keystore ilə şifrələnir.
 - Oflayn nüsxədə olmayanlar: zəng mərkəzi, hesabatların təzə rəqəmləri, canlı xəritə, serverdəki ödəniş tarixçəsi.
 
-## Real vaxt
-Hər dəyişiklikdən sonra server onlayn cihazlara hadisə göndərir (`/api/rtc/poll` uzun sorğusu) və açıq siyahılar özü yenilənir. Tətbiq arxa fonda açıqdırsa yeni sifariş və gələn zəng sistem bildirişi kimi görünür; tətbiq tam bağlıdırsa bildiriş gəlmir (push xidməti yoxdur).
+## Real vaxt və arxa fon xidməti
+Hər dəyişiklikdən sonra server onlayn cihazlara hadisə göndərir (`/api/rtc/poll` uzun sorğusu) və açıq siyahılar özü yenilənir.
+
+**Tətbiq bağlı olanda (1.1.1-dən):** APK-da arxa fon xidməti (`LinkService`) var. Hesaba giriş ediləndə başlayır, tətbiq bağlananda, siyahıdan silinəndə və telefon yenidən başlayanda da işləyir; çıxış ediləndə dayanır. Serverlə ayrıca kanal saxlayır (`/api/rtc/poll?ch=bg`) və:
+- gələn zəngi sistemin zəng melodiyası ilə bildirir; toxunanda cavab ekranı açılır, ekran sönülü/kilidlidirsə tam ekran açılır;
+- cavabsız qalan zəngi "Buraxılmış zəng", başqasının yaratdığı sifarişi "Yeni sifariş" bildirişi kimi göstərir.
+
+Push xidməti (Google FCM) işlədilmir — hər şey öz serverimizlə gedir. Ona görə bildiriş panelində daimi səssiz "Zəng və sifariş bildirişləri aktivdir" sətri olur (istifadəçi "Arxa fon bağlantısı" kanalını gizlədə bilər). Tətbiq ilk girişdə iki sistem icazəsi istəyir: batareya qənaətindən azad etmək və (Android 14+) tam ekran bildirişi. Bunlar verilməsə telefon uzun müddət hərəkətsiz qalanda bildiriş gecikə bilər. Bəzi istehsalçıların (Xiaomi, Huawei, Samsung) əlavə "avto-başlatma / arxa fonda işləmə" ayarı var — zəng gəlmirsə onu da açın. İstifadəçi tətbiqi sistem ayarlarından "Məcburi dayandır" edərsə xidmət tətbiq yenidən açılana qədər işləmir.
 
 ## Daxili zəng üçün TURN
 Serverdə coturn işləyir (`systemctl status coturn`, ayar: `/etc/turnserver.conf`): 3478 portu (UDP və TCP), ötürmə portları UDP 49160–49400, yalnız ictimai ünvanlara ötürür (serverin daxili şəbəkəsi qadağandır). Sərt mobil NAT arxasındakı cihazlar zəngi onun üzərindən qurur.
@@ -56,7 +63,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 ## Yoxlamalar
 - `node backend/zones.js` — zona tapma özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
-- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–06: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt.
+- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–07: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt, bağlı tətbiqdə gələn zəng. Əvvəlcə: `adb shell dumpsys deviceidle whitelist +az.xanliqlar.app` və `adb shell appops set az.xanliqlar.app USE_FULL_SCREEN_INTENT allow` (sistem pəncərələri axını kəsməsin).
 
 ## Müştəri köçürməsi
 `node --env-file=.env migrate-customers.js /var/www/xanliqlar/data/customers.json` — təkrar işlədilə bilər, yalnız yeni müştəriləri əlavə edir.

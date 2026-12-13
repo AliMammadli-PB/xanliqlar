@@ -14,9 +14,13 @@ const TURN_URLS = (process.env.TURN_URLS || '').split(',').map(x => x.trim()).fi
 const PUBLIC = path.join(__dirname, 'public'), RELEASES = path.join(__dirname, 'releases');
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, options: '-c timezone=Asia/Baku' });
 
-const q = (t, p) => pool.query(t, p).then(r => r.rows);
+// X-Op-Id ilə gələn əməliyyat bütövlükdə bir tranzaksiyada icra olunur (aşağıda opRun): onun bağlantısı burada saxlanır
+// və q/tx avtomatik onu işlədir.
+const opConn = new (require('async_hooks').AsyncLocalStorage)();
+const q = (t, p) => (opConn.getStore() || pool).query(t, p).then(r => r.rows);
 const q1 = (t, p) => q(t, p).then(r => r[0]);
 async function tx(fn) {
+  if (opConn.getStore()) return fn(q); // artıq əməliyyatın tranzaksiyasındayıq
   const c = await pool.connect();
   try {
     await c.query('BEGIN');
@@ -24,6 +28,27 @@ async function tx(fn) {
     await c.query('COMMIT');
     return r;
   } catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
+}
+
+// Təkrarın qarşısı: cihaz hər əməliyyata unikal X-Op-Id verir. Qeyd, dəyişiklik və saxlanan cavab EYNİ tranzaksiyadadır:
+// server yarıda dayansa hər şey geri qayıdır (yarımçıq dəyişiklik və "ilişmiş" əməliyyat qalmır), cihaz sonra yenidən göndərir.
+// Eyni əməliyyat paralel iki dəfə gəlsə ikincisi birincinin bitməsini gözləyir və onun cavabını alır.
+async function opRun(op, staffId, fn) {
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    if (!(await c.query('INSERT INTO ops (id, staff_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id', [op, staffId])).rows[0]) {
+      const old = (await c.query('SELECT staff_id, response FROM ops WHERE id = $1', [op])).rows[0];
+      await c.query('ROLLBACK');
+      if (!old || !old.response) throw new HttpError(503, 'Əməliyyat icra olunur — bir az sonra');
+      if (old.staff_id !== staffId) throw new HttpError(403, 'Əməliyyat başqa hesaba aiddir');
+      return { replay: old.response };
+    }
+    const out = await opConn.run(c, fn);
+    await c.query('UPDATE ops SET response = $2 WHERE id = $1', [op, JSON.stringify(out ?? {})]);
+    await c.query('COMMIT');
+    return { out };
+  } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
 }
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -510,23 +535,36 @@ on('GET', '/api/gps/day', 'gps', async ({ u, qs }) => {
 // ── Daxili zəng: WebRTC siqnallaşması ───────────────────────────────────────
 // Səs və görüntü telefonlar arasında birbaşa gedir; server yalnız "zəng gəlir / qəbul / bitdi" siqnallarını ötürür.
 // ponytail: növbələr yaddaşdadır və bir proses üçündür; server yenidən başlayanda davam edən zəngin siqnalı itir.
-const rtc = new Map(); // staff id → { queue, wake, seen }
+// Hər işçinin iki kanalı ola bilər: tətbiqin özü (ekran açıq olanda) və APK-nın arxa fon xidməti ("bg") — tətbiq bağlı olanda
+// gələn zəngi və yeni sifarişi o göstərir. Hadisə hər iki kanala yazılır.
+const rtc = new Map(); // "<staff id>" və ya "<staff id>|bg" → { queue, wake, seen }
 const rtcPeer = id => rtc.get(id) || rtc.set(id, { queue: [], wake: null, seen: 0 }).get(id);
-const rtcOnline = id => Date.now() - (rtc.get(id)?.seen || 0) < 40000;
+const chOnline = id => { const p = rtc.get(id); return !!p && (!!p.wake || Date.now() - p.seen < 40000); };
+const rtcOnline = id => chOnline(id) || chOnline(id + '|bg');
 const RTC_TYPES = ['invite', 'ringing', 'accept', 'decline', 'busy', 'offer', 'answer', 'ice', 'end'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Uzun sorğu: hadisə gələnədək (ən çox 25 san) gözləyir; eyni zamanda "onlayn" nişanıdır
 // Real vaxt: hər uğurlu dəyişiklikdən sonra onlayn cihazlara "məlumat dəyişdi" hadisəsi gedir — onlar ekranı dərhal yeniləyir
 function announce(pathname, by) {
-  for (const [id, p] of rtc) if (rtcOnline(id)) { p.queue.push({ type: 'data', path: pathname.slice(5), by, at: Date.now() }); p.wake?.(); }
+  for (const [id, p] of rtc) if (chOnline(id) && id !== by + '|bg') { // müəllifin öz telefonuna "yeni sifariş" bildirişi getmir
+    p.queue.push({ type: 'data', path: pathname.slice(5), by, at: Date.now() }); p.wake?.(); }
 }
-on('GET', '/api/rtc/poll', 'auth', async ({ u }) => {
-  const p = rtcPeer(u.id);
-  p.wake?.(); // eyni istifadəçinin əvvəlki gözləyən sorğusu buraxılır
+on('GET', '/api/rtc/poll', 'auth', async ({ u, qs, req }) => {
+  const bg = qs.get('ch') === 'bg', p = rtcPeer(bg ? u.id + '|bg' : u.id);
+  p.wake?.(); // eyni kanalın əvvəlki gözləyən sorğusu buraxılır (boş cavab alır — aşağıda)
   p.seen = Date.now();
-  if (!p.queue.length) await new Promise(r => { p.wake = r; setTimeout(r, 25000); });
-  p.wake = null; p.seen = Date.now();
+  if (!p.queue.length) {
+    // arxa fon xidməti daha uzun gözləyir (telefonu az oyadır); Cloudflare 100 saniyədən sonra kəsir
+    let mine;
+    await new Promise(r => { mine = p.wake = r; setTimeout(r, bg ? 55000 : 25000); req.on('close', r); });
+    // Bu sorğunu yenisi əvəz edibsə və ya cihaz bağlantını kəsibsə (tətbiq bağlandı, şəbəkə dəyişdi) növbəyə toxunulmur:
+    // hadisələr ölü bağlantıya göndərilib itməsin, canlı sorğu onları alsın.
+    if (p.wake !== mine) return { events: [] };
+    p.wake = null;
+    if (req.destroyed) return { events: [] };
+  }
+  p.seen = Date.now();
   return { events: p.queue.splice(0).filter(e => Date.now() - e.at < 60000) };
 });
 on('POST', '/api/rtc/signal', 'auth', async ({ u, body }) => {
@@ -540,9 +578,11 @@ on('POST', '/api/rtc/signal', 'auth', async ({ u, body }) => {
   if (type === 'accept') await q(`UPDATE staff_calls SET status = 'answered', answered_at = now() WHERE ${mine} AND answered_at IS NULL`, [call, u.id]);
   if (type === 'decline' || type === 'busy') await q(`UPDATE staff_calls SET status = $3, ended_at = now() WHERE ${mine} AND answered_at IS NULL`, [call, u.id, type === 'busy' ? 'busy' : 'declined']);
   if (type === 'end') await q(`UPDATE staff_calls SET ended_at = now() WHERE ${mine} AND ended_at IS NULL`, [call, u.id]);
-  const p = rtcPeer(to), online = rtcOnline(to);
-  if (online || type !== 'invite') { p.queue.push({ from: u.id, name: u.name, type, call, data, at: Date.now() }); p.wake?.(); }
-  if (p.queue.length > 300) p.queue.splice(0, 100);
+  const online = rtcOnline(to);
+  if (online || type !== 'invite') for (const p of [rtcPeer(to), rtcPeer(to + '|bg')]) {
+    p.queue.push({ from: u.id, name: u.name, type, call, data, at: Date.now() }); p.wake?.();
+    if (p.queue.length > 300) p.queue.splice(0, 100);
+  }
   return { online };
 });
 // ICE serverləri. TURN_URLS və TURN_SECRET verilibsə (coturn, use-auth-secret) 12 saatlıq müvəqqəti TURN parolu qaytarılır.
@@ -723,7 +763,7 @@ async function handle(req, res) {
     throw new HttpError(404, 'Tapılmadı');
   }
   const { u, token } = await authUser(req);
-  const ctx = { u, token, qs: url.searchParams, ip: req.headers['x-real-ip'] || req.socket.remoteAddress };
+  const ctx = { u, token, req, qs: url.searchParams, ip: req.headers['x-real-ip'] || req.socket.remoteAddress };
   let out;
   if (pathname === '/api/app/release' && req.method === 'PUT') {
     if (!u) throw new HttpError(401, 'Giriş tələb olunur');
@@ -745,20 +785,15 @@ async function handle(req, res) {
       try { ctx.body = raw.length ? JSON.parse(raw) : {}; } catch { bad('JSON səhvdir'); }
       if (!ctx.body || typeof ctx.body !== 'object') bad('JSON səhvdir');
     }
-    // Təkrarın qarşısı: cihaz hər əməliyyata unikal X-Op-Id verir; eyni əməliyyat ikinci dəfə gələndə saxlanmış cavab qaytarılır
     const op = req.method !== 'GET' && u && isUuid(req.headers['x-op-id']) ? req.headers['x-op-id'] : null;
     if (op) {
-      const fresh = await q1('INSERT INTO ops (id, staff_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id', [op, u.id]);
-      if (!fresh) {
-        const old = await q1('SELECT staff_id, response FROM ops WHERE id = $1', [op]);
-        if (old.staff_id !== u.id) throw new HttpError(403, 'Əməliyyat başqa hesaba aiddir');
-        if (!old.response) throw new HttpError(503, 'Əməliyyat icra olunur — bir az sonra');
+      const r = await opRun(op, u.id, () => route.fn(ctx));
+      if (r.replay) {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Replayed': '1' });
-        return res.end(JSON.stringify(old.response));
+        return res.end(JSON.stringify(r.replay));
       }
-    }
-    try { out = await route.fn(ctx); } catch (e) { if (op) await q('DELETE FROM ops WHERE id = $1', [op]).catch(() => {}); throw e; }
-    if (op) await q('UPDATE ops SET response = $2 WHERE id = $1', [op, JSON.stringify(out ?? {})]);
+      out = r.out;
+    } else out = await route.fn(ctx);
     if (req.method !== 'GET' && !/^\/api\/(rtc\/|login|logout)/.test(pathname)) announce(pathname, u?.id);
   }
   if (out && typeof out.csv === 'string') {
@@ -812,7 +847,7 @@ async function cli(arg) {
 
 if (process.argv[2]) cli(process.argv[2]).catch(e => { console.error(e); process.exit(1); });
 else pool.query(`CREATE TABLE IF NOT EXISTS ops (id uuid PRIMARY KEY, staff_id uuid NOT NULL, response jsonb, at timestamptz NOT NULL DEFAULT now());
-  DELETE FROM ops WHERE at < now() - interval '45 days'`).catch(e => console.error('ops miqrasiyası', e.message)).then(() => http.createServer((req, res) => {
+  DELETE FROM ops WHERE at < now() - interval '45 days' OR response IS NULL`).catch(e => console.error('ops miqrasiyası', e.message)).then(() => http.createServer((req, res) => {
   handle(req, res).catch(e => {
     const status = e.status || (e.code === '22P02' ? 400 : 500); // 22P02: səhv id formatı
     if (status === 500) console.error(req.method, req.url, e);

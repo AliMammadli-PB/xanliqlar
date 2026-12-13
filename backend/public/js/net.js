@@ -7,7 +7,30 @@ const netOff = () => !navigator.onLine || NET.down;
 // Vəziyyət: offline | syncing | failed | pending | online
 const syncState = () => netOff() ? 'offline' : NET.flushing ? 'syncing'
   : S.outbox.some(o => o.state === 'failed') ? 'failed' : S.outbox.length ? 'pending' : 'online';
-const saveOutbox = () => kv.set('outbox', S.outbox);
+// Göndərilməmiş əməliyyatlar iki müstəqil yerdə saxlanır: IndexedDB və localStorage jurnalı (dərhal, sinxron yazılır).
+// Açılışda daha təzə olanı götürülür, ona görə birinin yazısı itsə (yer dolub, baza zədələnib) əməliyyat itmir.
+const jkey = () => 'outbox:' + (S.uid || '-');
+function loadOutbox() {
+  const a = kv.get('outbox'), idb = Array.isArray(a) ? { t: 0, ops: a } : a || { t: 0, ops: [] }; // massiv = 1.1.0 formatı
+  let j = null;
+  try { j = JSON.parse(localStorage.getItem(jkey()) || 'null'); } catch { /* zədəli jurnal */ }
+  const best = j && Array.isArray(j.ops) && j.t > idb.t ? j : idb;
+  NET.outT = best.t;
+  return best.ops;
+}
+function saveOutbox() {
+  const rec = { t: NET.outT = Math.max(Date.now(), (NET.outT || 0) + 1), ops: S.outbox };
+  let journal = true;
+  try { rec.ops.length ? localStorage.setItem(jkey(), JSON.stringify(rec)) : localStorage.removeItem(jkey()); } catch { journal = false; }
+  return kv.set('outbox', rec).then(ok => {
+    if (!ok && !journal && rec.ops.length) { haptic(2); toast('DİQQƏT: əməliyyat cihazın yaddaşına yazılmadı. İnternetə qoşulana qədər tətbiqi bağlamayın.'); }
+    return ok || journal;
+  });
+}
+DB.onfail = () => { // snapshot/keş yazılmadı — əməliyyatlar jurnalda qalır
+  if (Date.now() - (DB.warned || 0) < 120000) return;
+  DB.warned = Date.now(); toast('Cihazın yaddaşına yazmaq alınmır — telefonda yer boşaldın'); paintSync();
+};
 const isNet = e => e instanceof TypeError || e?.name === 'AbortError' || e?.name === 'TimeoutError'; // şəbəkə xətası və ya vaxt aşımı
 
 function setDown(down) {
@@ -30,6 +53,9 @@ async function http(method, path, body, raw, opId, signal) {
   setDown(false);
   if (r.headers.get('content-type')?.startsWith('text/csv')) return r.blob();
   const data = await r.json().catch(() => ({}));
+  // Sorğu gedərkən hesabdan çıxılıb və ya başqa hesaba girilibsə cavab atılır: köhnə hesabın məlumatı yenisinin bazasına
+  // yazılmasın. Yarımçıq qalan əməliyyat köhnə hesabın növbəsində qalır; o hesab qayıdanda server təkrarı tanıyır (X-Op-Id).
+  if (token && token !== S.token) throw Object.assign(new Error('Hesab dəyişdi'), { name: 'AbortError', stale: true });
   if (!r.ok) {
     const e = new Error(data.error || 'Xəta baş verdi'); e.status = r.status;
     if (r.status === 401 && token && token === S.token && path !== 'login') { logoutLocal(); }
@@ -96,8 +122,9 @@ const round2 = n => Math.round(n * 100) / 100;
 async function syncDown(force) {
   if (!S.token || NET.syncing || (!force && Date.now() - NET.snapAt < 30000)) return;
   if (S.outbox.some(o => o.state !== 'failed')) return;
+  const uid = S.uid;
   NET.syncing = true;
-  try { kv.set('snap', await http('GET', 'sync')); NET.snapAt = Date.now(); }
+  try { const snap = await http('GET', 'sync'); if (S.uid !== uid) return; kv.set('snap', snap); NET.snapAt = Date.now(); }
   catch { /* internet yoxdur və ya icazə yoxdur — köhnə nüsxə qalır */ }
   finally { NET.syncing = false; }
 }
@@ -188,6 +215,7 @@ const m_ = n => `${round2(+n)} ₼`;
 async function flush() {
   if (NET.flushing || !S.token || !S.outbox.some(o => o.state !== 'failed')) return 0;
   NET.flushing = true; paintSync();
+  const box = S.outbox; // bu hesabın növbəsi; hesab dəyişsə S.outbox başqa massiv olur və dövr dayanır
   const map = kv.get('idmap', {}), failedBefore = S.outbox.filter(o => o.state === 'failed').length;
   let sent = 0;
   try {
@@ -199,15 +227,20 @@ async function flush() {
       try {
         const r = await http(op.method, path, body, false, op.id);
         if (op.tmp && r?.id) { map[op.tmp] = r.id; kv.set('idmap', map); }
-        S.outbox.splice(S.outbox.indexOf(op), 1); sent++;
+        if (S.outbox !== box) return sent;
+        box.splice(box.indexOf(op), 1); sent++;
       } catch (e) {
+        if (e.stale || S.outbox !== box) return sent; // hesab dəyişdi → yeni hesabın növbəsinə toxunulmur
         op.tries = (op.tries || 0) + 1;
-        if (isNet(e) || e.status === 401 || e.status >= 500) { saveOutbox(); break; } // sonra yenidən cəhd; məlumat itmir
+        // şəbəkə / server əlçatmazdır → sonra yenidən cəhd, məlumat itmir. Eyni əməliyyat 5 dəfə 500 alırsa növbəni
+        // bağlamasın deyə "alınmadı" kimi ayrılır (server onu geri qaytarıb; istifadəçi yenidən cəhd edə bilər).
+        if (isNet(e) || e.status === 401 || (e.status >= 500 && !(e.status === 500 && op.tries >= 5))) { saveOutbox(); break; }
         Object.assign(op, { state: 'failed', error: e.message, conflict: e.status === 409 });
       }
       saveOutbox();
     }
   } finally { NET.flushing = false; paintSync(); }
+  if (S.outbox !== box) return sent;
   if (!S.outbox.length) { kv.del('idmap'); S.done = {}; kv.set('done', S.done); }
   if (S.outbox.filter(o => o.state === 'failed').length > failedBefore) { haptic(2); toast('Bəzi əməliyyatlar göndərilmədi — Sinxronizasiyaya baxın'); }
   if (sent) await syncDown(true);
@@ -220,7 +253,7 @@ function logoutLocal() {
 }
 function useAccount(user) { // hesab dəyişəndə həmin hesabın öz növbəsi və nüsxəsi yüklənir
   S.uid = user.id; store('uid', S.uid);
-  S.outbox = kv.get('outbox', []); S.done = kv.get('done', {});
+  S.outbox = loadOutbox(); S.done = kv.get('done', {});
 }
 
 // ── real vaxt ───────────────────────────────────────────────────────────────

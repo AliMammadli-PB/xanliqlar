@@ -118,6 +118,8 @@ const lrow = (av, title, sub, right, act, arg, avCls = '') => `<div class="lrow"
 async function busy(el, fn) { el.disabled = true; el.classList.add('busy'); try { await fn(); } finally { el.disabled = false; el.classList.remove('busy'); } }
 
 // ── bildirişlər ─────────────────────────────────────────────────────────────
+// 1.1.1+ APK: arxa fon xidməti (LinkService) tətbiq görünməyəndə zəngi və yeni sifarişi özü göstərir
+const nativeBg = () => { try { return !!window.XanApp?.bg?.(); } catch { return false; } };
 const shellNotify = (title, text, tag) => { try { window.XanApp?.notify?.(String(title), String(text || ''), String(tag || '')); } catch { /* köhnə qabıq */ } };
 const notices = { owner: '', items: [], read: new Set(), loaded: false, error: '', inflight: null };
 
@@ -179,7 +181,7 @@ async function syncNotices() {
     const known = new Set(notices.items.map(item => item.key));
     const fresh = items.find(item => !known.has(item.key) && !notices.read.has(item.key));
     if (notices.loaded && fresh && !document.hidden && !$('#notice-dialog')?.open) toast(fresh.label);
-    if (notices.loaded && fresh && document.hidden) shellNotify(fresh.label, fresh.detail, fresh.key); // tətbiq arxa fondadır → sistem bildirişi
+    if (notices.loaded && fresh && document.hidden && !nativeBg()) shellNotify(fresh.label, fresh.detail, fresh.key); // tətbiq arxa fondadır → sistem bildirişi
     notices.items = items; notices.loaded = true; notices.error = '';
     S.boot.release = release;
     paintNotices();
