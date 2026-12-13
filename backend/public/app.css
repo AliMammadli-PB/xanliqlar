@@ -8,7 +8,7 @@
   --bg:#f1f3f6; --surface:#fff; --raised:#fff; --sunken:#e8ecf1;
   --ink:#0d1624; --muted:#525f75; --faint:#667186;
   --line:#dde2ea; --line-strong:#c3cad6;
-  --pri:#0a5fd0; --pri-ink:#083f8f; --pri-wash:#e3edfb; --pri-line:#bbd2f4; --on-pri:#fff;
+  --pri:#0e7442; --pri-ink:#0a5230; --pri-wash:#e1f1e7; --pri-line:#b3d8c1; --on-pri:#fff;
   --ok:#0e7446; --ok-wash:#def2e7;
   --amber:#8f5206; --amber-wash:#faedd5;
   --red:#bd3027; --red-wash:#fbe8e6;
@@ -27,7 +27,7 @@
   --bg:#090e16; --surface:#121925; --raised:#192231; --sunken:#0c121c;
   --ink:#e8edf5; --muted:#9ca8ba; --faint:#8793a7;
   --line:#212b3c; --line-strong:#313e55;
-  --pri:#6badff; --pri-ink:#a8cdff; --pri-wash:#12294a; --pri-line:#1f4273; --on-pri:#051d3a;
+  --pri:#57c98a; --pri-ink:#9be0b9; --pri-wash:#10301f; --pri-line:#1d5136; --on-pri:#04220f;
   --ok:#4dcd90; --ok-wash:#0e2c20;
   --amber:#eeb055; --amber-wash:#30240c;
   --red:#ff857b; --red-wash:#381614;
@@ -298,7 +298,7 @@ svg.i.sm{width:18px;height:18px}
 .mapframe.fill{position:absolute;top:0;right:0;bottom:0;left:0;height:auto;border-radius:0;box-shadow:none}
 .mapframe.full{position:fixed;top:0;right:0;bottom:0;left:0;height:100%!important;z-index:900;border-radius:0;margin:0}
 .leaflet-container{font-family:inherit;background:var(--sunken)}
-[data-theme="dark"] .leaflet-tile-pane{filter:brightness(.72) contrast(1.08) saturate(.85)}
+[data-theme="dark"] img.leaflet-tile{filter:brightness(.72) contrast(1.08) saturate(.85)}
 .mapframe .leaflet-bar{border:0;border-radius:12px;overflow:hidden;box-shadow:var(--sh-2)}
 .mapframe .leaflet-bar a{width:42px;height:42px;line-height:42px;display:grid;place-items:center;background:var(--raised);color:var(--ink);border-bottom:1px solid var(--line)}
 .mapframe .leaflet-bar a:last-child{border-bottom:0}
@@ -410,7 +410,7 @@ svg.i.sm{width:18px;height:18px}
 #call.closing{animation:call-out .18s ease-in both;pointer-events:none}
 @keyframes call-in{from{opacity:0;transform:translateY(16px)}}
 @keyframes call-out{to{opacity:0;transform:translateY(12px)}}
-@keyframes call-ring{from{box-shadow:0 0 0 0 rgba(107,173,255,.45)}to{box-shadow:0 0 0 26px rgba(107,173,255,0)}}
+@keyframes call-ring{from{box-shadow:0 0 0 0 rgba(87,201,138,.45)}to{box-shadow:0 0 0 26px rgba(87,201,138,0)}}
 .cbtn{color:var(--pri)}
 
 @media(hover:hover) and (pointer:fine){
@@ -425,3 +425,16 @@ svg.i.sm{width:18px;height:18px}
   #call .cav,.sk i{animation:none!important}
   .gsheet,.sheet,.btn,#toast,.mapframe.glide .umk{transition:none!important}
 }
+
+/* şəkilli ikonlar */
+.art{display:block;flex:none;width:30px;height:30px;object-fit:contain}
+.art-transit{width:40px;height:30px}
+.nav-icon .art{width:27px;height:27px;transition:transform .2s var(--ease-out)}
+.nav button.on .art{transform:scale(1.08)}
+.lrow .av.pic{background:none;width:40px}
+.lrow .av.pic .art{width:36px;height:36px}
+.lrow .av.pic .art-transit{width:40px;height:30px}
+.screen-art{display:grid;place-items:center;flex:none;width:34px;height:34px;margin-right:8px}
+.screen-art .art{width:32px;height:32px}
+.cbtn .art{width:26px;height:26px}
+@media(prefers-reduced-motion:reduce){.nav-icon .art{transition:none}}

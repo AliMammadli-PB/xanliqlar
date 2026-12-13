@@ -43,6 +43,16 @@ function toast(msg) {
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3200);
 }
 // Toxunuş əks-səsi: APK-da sistem haptikası (icazə tələb etmir), brauzerdə vibrasiya. 0 — toxunuş, 1 — uğur, 2 — xəbərdarlıq
+// Şəkilli ikonlar (yaşıl-krem dəst). Adı olmayan yerdə xətt ikonu qalır.
+const ART = {
+  dash: 'overview', orders: 'orders', customers: 'customers', more: 'more', order: 'orders', newOrder: 'orders',
+  customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', debts: 'debt',
+  cash: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
+  talk: 'video', staff: 'staff', staffForm: 'staff', zones: 'zones', products: 'bottle', productForm: 'bottle', settings: 'settings',
+};
+const art = (name, fallback) => name
+  ? `<img class="art art-${name}" src="art/r105/${name}.webp" alt="" width="40" height="40" draggable="false">`
+  : ic(fallback, 'sm');
 const haptic = (kind = 0) => { try { window.XanApp?.haptic ? XanApp.haptic(kind) : navigator.vibrate?.(kind ? [12, 40, 18] : 8); } catch { /* dəstəklənmir */ } };
 // Tema: sistem / açıq / tünd (Ayarlar-dan dəyişir)
 const THEME = matchMedia('(prefers-color-scheme: dark)');
@@ -51,6 +61,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.querySelector('meta[name="theme-color"]').content = dark ? '#090e16' : '#f1f3f6';
   try { window.XanApp?.theme?.(dark ? 1 : 0); } catch { /* köhnə qabıq */ }
+  dispatchEvent(new Event('xan-theme'));
 }
 THEME.addEventListener('change', applyTheme); applyTheme();
 // Şaquli dartma: barmağı 1:1 izləyir (--y), buraxanda yer və sürətə görə qərar verilir
@@ -235,7 +246,7 @@ function page({ title, sub = '', body, foot = '', fab = '', a = {}, pending = fa
     ? `<button class="sync" data-act="sync" aria-label="${S.outbox.length} göndərilməmiş əməliyyat">${ic('rotate', 'sm')}${S.outbox.length}</button>` : '';
   root.innerHTML = `
     <header class="topbar${isSub ? ' sub' : ''}">
-      ${isSub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button>` : '<span class="mark"><img src="logo.png" alt="" width="28" height="26"></span>'}
+      ${isSub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button>${ART[view.name] ? `<span class="screen-art">${art(ART[view.name])}</span>` : ''}` : '<span class="mark"><img src="logo.png" alt="" width="28" height="26"></span>'}
       <h1 id="screen-title">${title}${sub ? `<small>${sub}</small>` : ''}</h1>
       <div class="topbar-actions">${sync}${fab}<button class="iconbtn notice-toggle" id="notice-toggle" data-act="notices" aria-label="Bildirişlər" aria-haspopup="dialog">
         ${ic('bell')}<span class="notice-count" id="notice-count" aria-hidden="true" hidden></span>
@@ -244,7 +255,7 @@ function page({ title, sub = '', body, foot = '', fab = '', a = {}, pending = fa
     <div class="offline" role="status" ${navigator.onLine ? 'hidden' : ''}>${ic('offline', 'sm')}İnternet yoxdur — saxlanmış məlumat göstərilir</div>
     <main class="body${bleed ? ' flush' : ''}${nav ? ' ' + nav.dir : ''}" ${nav ? `style="animation-delay:-${Math.round(now - nav.at)}ms"` : ''} aria-labelledby="screen-title" aria-busy="${pending}">${body}</main>
     ${foot ? `<div class="foot">${foot}</div>` : ''}
-    ${isSub ? '' : `<nav class="nav" aria-label="Əsas menyu">${tabs().map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}" ${S.tab === id ? 'class="on" aria-current="page"' : ''}><span class="nav-icon">${ic(icon)}</span><span>${label}</span></button>`).join('')}</nav>`}`;
+    ${isSub ? '' : `<nav class="nav" aria-label="Əsas menyu">${tabs().map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}" ${S.tab === id ? 'class="on" aria-current="page"' : ''}><span class="nav-icon">${art(ART[id], icon)}</span><span>${label}</span></button>`).join('')}</nav>`}`;
   acts = { back, tab: setTab, notices: showNotices, sync: async () => { await flush(); render(); toast(S.outbox.length ? 'Hələ internet yoxdur' : 'Hamısı göndərildi'); }, ...a };
   if (scroll) root.querySelector('.body').scrollTop = scroll;
   focusActions(root);
@@ -291,10 +302,10 @@ function paintNotices() {
   const list = $('#notice-list');
   if (!list) return;
   const active = document.activeElement?.dataset.noticeKey;
-  const icon = { order: 'box', missed: 'phone', release: 'dl', queue: 'rotate' };
+  const icon = { order: 'box', missed: 'phone', release: 'dl', queue: 'rotate' }, pic = { order: 'orders', missed: 'phone' };
   list.innerHTML = items.length ? items.map(item => `
     <button type="button" class="notice-row${notices.read.has(item.key) ? '' : ' unread'}" data-notice-key="${esc(item.key)}">
-      <span class="av">${ic(icon[item.kind] || 'bell', 'sm')}</span>
+      <span class="av${pic[item.kind] ? ' pic' : ''}">${art(pic[item.kind], icon[item.kind] || 'bell')}</span>
       <span class="notice-copy"><strong>${esc(item.label)}</strong><small>${esc(item.detail)}${item.at ? ' · ' + esc(tlabel(item.at)) : ''}</small></span>
       ${next}
     </button>`).join('') : `<p class="notice-empty">${esc(notices.error || (notices.loaded ? 'Hələ bildiriş yoxdur.' : 'Bildirişlər yüklənir…'))}</p>`;
@@ -800,7 +811,7 @@ views.dash = async (_, current) => {
       <div class="sec"><h2>Son 7 gün satış</h2><button type="button" class="tag" data-act="reports">Hesabatlar</button></div>
       ${chart(r.week)}
       <div class="sec"><h2>Sürücülər bu gün</h2>${P().gps ? '<button type="button" class="tag" data-act="gps">Canlı xəritə</button>' : ''}</div>
-      <div class="card list">${r.drivers.map(d => `<div class="lrow"><span class="av">${esc(initials(d.name))}</span><div class="mn"><b>${esc(d.name)}</b><small>${esc(zn(d.zone_id))}</small><div class="meter"><i style="width:${d.total ? d.done / d.total * 100 : 0}%"></i></div></div><span class="rt num">${d.done} / ${d.total}</span></div>`).join('') || '<div class="empty">Sürücü yoxdur</div>'}</div>`,
+      <div class="card list">${r.drivers.map(d => `<div class="lrow"><span class="av pic">${art('transit')}</span><div class="mn"><b>${esc(d.name)}</b><small>${esc(zn(d.zone_id))}</small><div class="meter"><i style="width:${d.total ? d.done / d.total * 100 : 0}%"></i></div></div><span class="rt num">${d.done} / ${d.total}</span></div>`).join('') || '<div class="empty">Sürücü yoxdur</div>'}</div>`,
     a: { reports: () => go('reports'), gps: () => go('gps'), debts: () => go('debts') },
   });
   chartWire();
@@ -836,12 +847,19 @@ views.reports = async (_, current) => {
 // ── canlı xəritə (Wialon / Gurtam Maps) ─────────────────────────────────────
 const GV = { map: null, markers: {}, units: [], sel: null };
 const ago = sec => { const mn = Math.max(0, Math.round(sec / 60)); return mn < 60 ? `${mn} dəq` : `${Math.floor(mn / 60)} saat ${mn % 60} dəq`; };
+const glOk = () => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } };
+const mapStyle = () => `vendor/map-${document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'}.json`;
 function loadLeaflet() { // xəritə kitabxanası yalnız bu ekran açılanda yüklənir
   if (loadLeaflet.p) return loadLeaflet.p;
   loadLeaflet.p = new Promise((ok, fail) => {
     document.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="vendor/leaflet.css">');
-    const sc = document.createElement('script'); sc.src = 'vendor/leaflet.js'; sc.onload = ok;
+    const sc = document.createElement('script'); sc.src = 'vendor/leaflet.js';
     sc.onerror = () => { loadLeaflet.p = null; fail(new Error('Xəritə yüklənmədi — internet yoxdur')); };
+    // vektor xəritə (binalar, hamar yaxınlaşma) əlavədir: yüklənməsə köhnə şəkil xəritəsi işləyir
+    const add = (src, next) => { const x = document.createElement('script'); x.src = src; x.onload = next; x.onerror = ok; document.head.append(x); };
+    sc.onload = () => { if (!glOk()) return ok();
+      document.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="vendor/maplibre-gl.css">');
+      add('vendor/maplibre-gl.js', () => add('vendor/leaflet-maplibre-gl.js', ok)); };
     document.head.append(sc);
   });
   return loadLeaflet.p;
@@ -857,14 +875,20 @@ const unitTitle = u => u.staff_name ? `${u.staff_name} · ${u.name}` : u.name;
 // Xəritə: əsas qat Wialon-un öz xəritəsi (Gurtam Maps, {z} = 17 − zoom), ehtiyat OpenStreetMap.
 // buttons: [[ikon, başlıq, fn]] — sağ aşağıda əlavə düymələr; tam ekran həmişə var.
 function mkMap(id, tiles, buttons = [], sheet = false) {
-  const el = $('#' + id), map = L.map(id, { scrollWheelZoom: false, zoomControl: false }).setView([40.4093, 49.8671], 11);
+  const el = $('#' + id), map = L.map(id, { scrollWheelZoom: false, zoomControl: false, maxZoom: 19 }).setView([40.4093, 49.8671], 11);
+  // əsas xəritə: OpenFreeMap vektor plitələri, Apple Maps-ə bənzər üslub (tools/map-style.py)
+  map.vec = window.maplibregl && L.maplibreGL ? L.maplibreGL({ style: mapStyle(), attribution: '© OpenFreeMap · OpenMapTiles · OpenStreetMap' }) : null;
+  const retheme = () => map.vec?.getMaplibreMap()?.setStyle(mapStyle());
+  addEventListener('xan-theme', retheme); map.on('unload', () => removeEventListener('xan-theme', retheme));
   const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
   map.gurtam = tiles ? L.tileLayer(tiles, { maxZoom: 17, minZoom: 4, zoomReverse: true, attribution: 'Gurtam Maps · Wialon' }) : null;
   // alt vərəqli ekranda aşağı künclər örtülür — idarələr yuxarıda qalır
   L.control.zoom({ position: sheet ? 'topright' : 'bottomleft' }).addTo(map);
   if (!sheet) L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
-  (map.gurtam || osm).addTo(map);
-  if (map.gurtam) L.control.layers({ 'Wialon xəritəsi': map.gurtam, 'OpenStreetMap': osm }, null, { position: 'topright' }).addTo(map);
+  const bases = { ...(map.vec && { 'Xəritə': map.vec }), ...(map.gurtam && { 'Wialon xəritəsi': map.gurtam }), 'OpenStreetMap': osm };
+  (bases[load('basemap', '')] || map.vec || map.gurtam || osm).addTo(map);   // seçilmiş xəritə yadda qalır
+  map.on('baselayerchange', e => store('basemap', e.name));
+  if (Object.keys(bases).length > 1) L.control.layers(bases, null, { position: 'topright' }).addTo(map);
   const full = () => { // CSS ilə tam ekran — WebView-da da işləyir
     const on = el.classList.toggle('full');
     map.scrollWheelZoom[on ? 'enable' : 'disable']();
@@ -936,7 +960,7 @@ function drawUnits(r) {
   $('#gcount').textContent = `${GV.units.length} maşın · Wialon`;
   $('#gsum').textContent = [[count.go, 'hərəkətdə'], [count.stop, 'dayanıb'], [count.off, 'siqnalsız']].filter(x => x[0]).map(x => x.join(' ')).join(' · ');
   $('#glist').innerHTML = GV.units.map(u => { const st = unitState(u, GV.now);
-    return `<div class="lrow" data-act="focus" data-arg="${esc(u.id)}"><span class="av ${st.key === 'go' ? 'on' : st.key === 'stop' ? 'warn' : ''}">${ic('truck', 'sm')}</span><div class="mn"><div class="hd"><b>${esc(unitTitle(u))}</b><span class="badge ${st.key}">${esc(st.text)}</span></div>
+    return `<div class="lrow" data-act="focus" data-arg="${esc(u.id)}"><span class="av pic">${art('transit')}</span><div class="mn"><div class="hd"><b>${esc(unitTitle(u))}</b><span class="badge ${st.key}">${esc(st.text)}</span></div>
       <small>${esc([u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'), u.ignition != null ? (u.ignition ? 'mühərrik işləyir' : 'mühərrik sönülü') : '', u.voltage != null ? u.voltage + ' V' : ''].filter(Boolean).join(' · '))}</small></div></div>`; }).join('') || '<div class="empty">Maşın tapılmadı</div>';
   paintSel();
   focusActions($('#gsheet'));
@@ -1036,7 +1060,7 @@ views.unit = async (id, current) => {
   $('#udate').onchange = e => { if (e.target.value) { UV.date = e.target.value; render(); } };
   UV.map?.remove(); UV.play = null;
   UV.map = mkMap('umap', r.tiles, [['map', 'Bütün yolu göstər', () => UV.fit()]]);
-  const green = getComputedStyle(document.documentElement).getPropertyValue('--pri').trim() || '#0a5fd0';
+  const green = getComputedStyle(document.documentElement).getPropertyValue('--pri').trim() || '#0e7442';
   const ll = p => [p[0], p[1]]; // iz nöqtəsi [enlik, uzunluq, vaxt, sürət] — Leaflet yalnız ilk ikisini qəbul edir
   if (d.track.length > 1) L.polyline(d.track.map(ll), { color: green, weight: 4, opacity: .85 }).addTo(UV.map);
   UV.stops = d.stops.map((x, i) => L.marker([x.lat, x.lon], { icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -10], html: `<div class="smark">${i + 1}</div>` }) })
@@ -1078,7 +1102,7 @@ views.more = () => {
   page({
     title: 'Daha çox',
     body: `<div class="card list"><div class="lrow"><span class="av pri">${esc(initials(U().name))}</span><div class="mn"><b>${esc(U().name)}</b><small>${ROLE[U().role]} · ${esc(U().login)}${U().zone_id ? ' · ' + esc(zn(U().zone_id)) : ''}</small></div></div></div>
-      <div class="card list" style="margin-top:12px">${items.map(([id, icon, t, sub]) => lrow(ic(icon, 'sm'), t, sub, next, 'open', id)).join('')}</div>
+      <div class="card list" style="margin-top:12px">${items.map(([id, icon, t, sub]) => lrow(art(ART[id], icon), t, sub, next, 'open', id, ART[id] ? 'pic' : '')).join('')}</div>
       <button class="btn danger" style="margin-top:16px" data-act="logout">Çıxış</button>`,
     a: { open: id => go(id), logout: async () => { if (!await ask('Hesabdan çıxılsın?', S.outbox.length ? `${S.outbox.length} göndərilməmiş əməliyyat var — yenidən daxil olanda göndəriləcək.` : '', 'Çıxış', true)) return; await http('POST', 'logout').catch(() => {}); logoutLocal(); } },
   });
@@ -1143,7 +1167,7 @@ async function reboot() { S.boot = await get('bootstrap', true); render(); }
 views.products = () => {
   page({
     title: 'Məhsullar',
-    body: `<div class="card list">${S.boot.products.map(p => lrow(ic('drop', 'sm'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id)).join('')}</div>`,
+    body: `<div class="card list">${S.boot.products.map(p => lrow(art('bottle'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id, 'pic')).join('')}</div>`,
     fab: `<button class="topact" data-act="add" >${ic('plus', 'sm')}Yeni</button>`,
     a: { add: () => go('productForm', { is_canister: true, active: true }), edit: id => go('productForm', { ...S.boot.products.find(p => p.id === +id) }) },
   });
@@ -1347,7 +1371,7 @@ views.talk = async (_, current) => {
   if (!current()) return;
   const name = id => (r.peers.find(p => p.id === id) || r.history.find(h => h.peer_id === id) || {}).name || (r.history.find(h => h.peer_id === id) || {}).peer_name;
   const status = h => h.status === 'answered' ? `danışıq ${Math.floor(h.seconds / 60)}:${String(h.seconds % 60).padStart(2, '0')}` : h.status === 'declined' ? 'rədd edildi' : h.status === 'busy' ? 'məşğul idi' : h.outgoing ? 'cavab verilmədi' : 'buraxılmış';
-  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${ic(icon)}</button>`;
+  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${art(icon === 'phone' || icon === 'video' ? icon : '', icon)}</button>`;
   page({
     title: 'Daxili zəng',
     body: `<div class="sec"><h2>İşçilər</h2><span>${r.peers.filter(p => p.online).length} nəfər tətbiqdədir</span></div>
@@ -1375,7 +1399,7 @@ addEventListener('online', () => { syncNotices(); flush().then(() => S.token && 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNotices(); });
 setInterval(() => { if (!document.hidden) syncNotices(); }, 45000);
 setInterval(flush, 30000);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js?v=107').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js?v=108').catch(() => {});
 if (window.visualViewport && !CSS.supports('height', '100dvh')) {
   const viewport = window.visualViewport;
   const fitViewport = () => {
