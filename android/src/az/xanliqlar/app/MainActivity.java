@@ -25,13 +25,15 @@ import android.webkit.WebViewClient;
  */
 public class MainActivity extends Activity {
     static final String HOME = "https://xanliqlar.az/app/";
+    private static final int REQUEST_MEDIA = 1;
     private WebView web;
+    private boolean pendingMediaCanceled;
     private PermissionRequest pendingMedia;   // kamera/mikrofon sorğusu sistem icazəsini gözləyir
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(0xFFEEF3F0);
+        getWindow().setStatusBarColor(0xFFF5F5EF);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         web = new WebView(this);
         setContentView(web);
@@ -44,18 +46,31 @@ public class MainActivity extends Activity {
         web.setWebChromeClient(new WebChromeClient() {   // alert/confirm/prompt dialoqları + zəng üçün kamera/mikrofon
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
-                // Yalnız öz saytımıza və yalnız sistem icazəsi veriləndən sonra
-                if (!request.getOrigin().toString().startsWith("https://xanliqlar.az")) { request.deny(); return; }
-                java.util.List<String> need = new java.util.ArrayList<String>();
-                for (String r : request.getResources()) {
-                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) need.add(Manifest.permission.RECORD_AUDIO);
-                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) need.add(Manifest.permission.CAMERA);
+                Uri origin = request.getOrigin();
+                if (!"https".equals(origin.getScheme()) || !"xanliqlar.az".equals(origin.getHost())
+                        || (origin.getPort() != -1 && origin.getPort() != 443) || pendingMedia != null) {
+                    request.deny();
+                    return;
                 }
-                java.util.List<String> ask = new java.util.ArrayList<String>();
-                for (String p : need) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) ask.add(p);
-                if (ask.isEmpty()) { request.grant(request.getResources()); return; }
+                java.util.List<String> ask = new java.util.ArrayList<>();
+                String[] resources = request.getResources();
+                if (resources.length == 0) { request.deny(); return; }
+                for (String resource : resources) {
+                    String permission;
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) permission = Manifest.permission.RECORD_AUDIO;
+                    else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) permission = Manifest.permission.CAMERA;
+                    else { request.deny(); return; }
+                    if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) ask.add(permission);
+                }
+                if (ask.isEmpty()) { request.grant(resources); return; }
                 pendingMedia = request;
-                requestPermissions(ask.toArray(new String[0]), 1);
+                pendingMediaCanceled = false;
+                requestPermissions(ask.toArray(new String[0]), REQUEST_MEDIA);
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingMedia == request) pendingMediaCanceled = true;
             }
         });
         web.setWebViewClient(new WebViewClient() {
@@ -71,9 +86,9 @@ public class MainActivity extends Activity {
                 if (!HOME.equals(failingUrl)) return;
                 // İlk açılış internetsiz olduqda (keş hələ yoxdur)
                 view.loadDataWithBaseURL(null,
-                    "<meta name='viewport' content='width=device-width'><body style='font-family:sans-serif;text-align:center;padding:80px 24px;background:#eef3f0;color:#14201b'>"
+                    "<meta name='viewport' content='width=device-width'><body style='font-family:sans-serif;text-align:center;padding:80px 24px;background:#f5f5ef;color:#142d24'>"
                     + "<h2>İnternet bağlantısı yoxdur</h2><p style='color:#5e6f67'>Tətbiqin ilk açılışı üçün internet lazımdır.</p>"
-                    + "<a href='" + HOME + "' style='display:inline-block;margin-top:16px;background:#0e7a53;color:#fff;padding:14px 26px;border-radius:14px;text-decoration:none;font-weight:bold'>Yenidən cəhd et</a></body>",
+                    + "<a href='" + HOME + "' style='display:inline-block;margin-top:16px;background:#146344;color:#fff;padding:14px 26px;border-radius:14px;text-decoration:none;font-weight:bold'>Yenidən cəhd et</a></body>",
                     "text/html", "utf-8", null);
             }
         });
@@ -89,11 +104,14 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-        if (pendingMedia == null) return;
-        boolean ok = results.length > 0;
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != REQUEST_MEDIA || pendingMedia == null) return;
+        boolean ok = results.length > 0 && results.length == permissions.length;
         for (int r : results) ok &= r == PackageManager.PERMISSION_GRANTED;
-        if (ok) pendingMedia.grant(pendingMedia.getResources()); else pendingMedia.deny();
+        PermissionRequest request = pendingMedia;
         pendingMedia = null;
+        if (pendingMediaCanceled) return;
+        if (ok) request.grant(request.getResources()); else request.deny();
     }
 
     private void openExternal(String url) {
@@ -110,7 +128,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+        web.evaluateJavascript("Boolean(window.xanCloseOverlay && window.xanCloseOverlay())", handled -> {
+            if ("true".equals(handled)) return;
+            if (web.canGoBack()) web.goBack();
+            else super.onBackPressed();
+        });
     }
 
     /** Veb tətbiq quraşdırılmış versiyanı buradan oxuyur (Ayarlar → yeniləmə). */

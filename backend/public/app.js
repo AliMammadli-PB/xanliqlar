@@ -4,8 +4,16 @@
 // ── köməkçilər ──────────────────────────────────────────────────────────────
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24"><use href="#${n}"/></svg>`;
-const LOGO = '<svg viewBox="0 0 24 24" fill="#fff"><path d="M3 20h18L14 7l-3.2 5L8.5 8z"/></svg>';
+const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true"><use href="#${n}"/></svg>`;
+const ART = {
+  dash: 'overview', noticeOrder: 'orders', orders: 'orders', customers: 'customers', more: 'more', order: 'orders', newOrder: 'orders',
+  customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', debts: 'debt',
+  cash: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
+  talk: 'video', staff: 'staff', staffForm: 'staff', zones: 'zones', products: 'bottle', productForm: 'bottle', settings: 'settings',
+};
+const art = (name, fallback) => name
+  ? `<img class="art art-${name}" src="art/r105/${name}.webp" alt="" width="40" height="40" draggable="false">`
+  : ic(fallback, 'sm');
 const num = n => {
   const [a, b] = (Math.round((+n || 0) * 100) / 100).toFixed(2).split('.');
   return a.replace(/\B(?=(\d{3})+$)/g, ' ') + (b === '00' ? '' : '.' + b);
@@ -16,11 +24,24 @@ const pd = s => { const [y, mo, d] = s.slice(0, 10).split('-').map(Number); retu
 const addDays = (s, n) => { const d = pd(s); d.setDate(d.getDate() + n); return ymd(d); };
 const today = () => ymd(new Date());
 const DOW = ['Baz', 'B.e', 'Ç.a', 'Çər', 'C.a', 'Cüm', 'Şən'], MON = ['Yan', 'Fev', 'Mar', 'Apr', 'May', 'İyn', 'İyl', 'Avq', 'Sen', 'Okt', 'Noy', 'Dek'];
+const overviewDate = date => {
+  const day = pd(date);
+  const months = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avqust', 'sentyabr', 'oktyabr', 'noyabr', 'dekabr'];
+  const weekdays = ['bazar', 'bazar ertəsi', 'çərşənbə axşamı', 'çərşənbə', 'cümə axşamı', 'cümə', 'şənbə'];
+  return `${day.getDate()} ${months[day.getMonth()]}, ${weekdays[day.getDay()]}`;
+};
 const dlabel = s => { const d = pd(s); return `${d.getDate()} ${MON[d.getMonth()]}`; };
 const tlabel = iso => { const d = new Date(iso); return `${d.getDate()} ${MON[d.getMonth()]} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const daysAgo = iso => iso ? Math.floor((Date.now() - new Date(iso)) / 864e5) : null;
 const initials = n => String(n || '?').split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toLocaleUpperCase('az');
-const uuid = () => crypto.randomUUID();
+const uuid = () => {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+};
 const mapUrl = c => c.address_url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.address || '')}`;
 const store = (k, v) => { try { localStorage[k] = JSON.stringify(v); } catch { /* yaddaş dolub — keşsiz davam */ } };
 const load = (k, d) => { try { return JSON.parse(localStorage[k]) ?? d; } catch { return d; } };
@@ -40,14 +61,15 @@ const ROLE_DEFAULTS = { seller: ['customers', 'customers_edit', 'orders', 'payme
 
 // ── API + offline növbə ─────────────────────────────────────────────────────
 async function http(method, path, body, raw) {
-  const headers = S.token ? { Authorization: 'Bearer ' + S.token } : {};
+  const token = S.token;
+  const headers = token ? { Authorization: 'Bearer ' + token } : {};
   if (!raw && body !== undefined) headers['Content-Type'] = 'application/json';
   const r = await fetch('api/' + path, { method, headers, body: raw ? body : body === undefined ? undefined : JSON.stringify(body) });
   if (r.headers.get('content-type')?.startsWith('text/csv')) return r.blob();
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const e = new Error(data.error || 'Xəta baş verdi'); e.status = r.status;
-    if (r.status === 401 && S.token && path !== 'login') { logoutLocal(); }
+    if (r.status === 401 && token && token === S.token && path !== 'login') { logoutLocal(); }
     throw e;
   }
   return data;
@@ -91,22 +113,36 @@ async function flush() {
 }
 function logoutLocal() {
   S.token = ''; localStorage.removeItem('token'); // növbə (outbox) silinmir
-  S.stack = []; views.login();
+  S.stack = []; resetNotices(); views.login();
 }
 
 // ── naviqasiya ──────────────────────────────────────────────────────────────
-let acts = {}, timer = null;
+let acts = {}, timer = null, renderVersion = 0;
 const views = {};
+function currentView() { return S.stack[S.stack.length - 1] || { name: S.tab }; }
 function render() {
   clearInterval(timer); timer = null;
-  const v = S.stack[S.stack.length - 1] || { name: S.tab };
-  Promise.resolve(views[v.name](v.arg)).catch(e => {
-    if (!S.token) return;
-    $('#app .body')?.insertAdjacentHTML('afterbegin', `<div class="empty">${esc(e.message)}</div>`);
+  const v = currentView(), version = ++renderVersion;
+  const current = () => version === renderVersion && Boolean(S.token);
+  (async () => {
+    if (current()) await views[v.name](v.arg, current);
+  })().catch(e => {
+    if (!current()) return;
+    const body = $('#app .body');
+    if (!body) return;
+    if (body.getAttribute('aria-busy') === 'true') body.querySelector('.empty')?.remove();
+    body.setAttribute('aria-busy', 'false');
+    body.insertAdjacentHTML('afterbegin', `<div class="empty" role="status">${esc(e.message)}</div>`);
   });
 }
 function go(name, arg) { S.stack.push({ name, arg }); history.pushState({}, ''); render(); }
-function back() { if (document.querySelector('.mapframe.full')) return (GV.map?.exitFull?.(), UV.map?.exitFull?.()); if (S.stack.length) history.back(); }
+window.xanCloseOverlay = () => {
+  if ($('#notice-dialog')?.open) { closeNotices(); return true; }
+  if (!document.querySelector('.mapframe.full')) return false;
+  GV.map?.exitFull?.(); UV.map?.exitFull?.();
+  return true;
+};
+function back() { if (!window.xanCloseOverlay() && S.stack.length) history.back(); }
 function setTab(name) { S.tab = name; S.stack = []; render(); }
 addEventListener('popstate', () => { S.stack.pop(); if (S.token && S.boot) render(); });
 document.addEventListener('click', e => {
@@ -115,6 +151,19 @@ document.addEventListener('click', e => {
   const fn = acts[el.dataset.act];
   if (fn) Promise.resolve(fn(el.dataset.arg, el)).catch(err => toast(err.message));
 });
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const el = e.target.closest('[data-act][role="button"]');
+  if (!el || e.target !== el || el.matches('button, a[href], input')) return;
+  e.preventDefault(); el.click();
+});
+function focusActions(container) {
+  container?.querySelectorAll('[data-act]:not([tabindex])').forEach(el => {
+    if (el.matches('button, a[href], input, select, textarea') || el.querySelector('button, a[href], input, select, textarea')) return;
+    el.tabIndex = 0; el.setAttribute('role', 'button');
+  });
+}
 
 function tabs() {
   const p = P(), t = [];
@@ -126,21 +175,35 @@ function tabs() {
   return [...t.slice(0, 4), ['more', 'Daha çox', 'menu']];
 }
 // Səhifə çərçivəsi. Kök tablarda alt naviqasiya, alt səhifələrdə "geri".
-function page({ title, body, foot = '', fab = '', a = {} }) {
-  const sub = S.stack.length > 0;
-  const sync = S.outbox.length ? `<button class="sync" data-act="sync">${ic('rotate', 'sm')}${S.outbox.length}</button>` : '<span style="width:38px"></span>';
-  $('#app').innerHTML = `
-    <div class="topbar">
-      ${sub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button><div class="brand"><span class="wm">${title}</span></div>`
-            : `<div class="brand"><span class="mark">${LOGO}</span><span class="wm">${title}</span></div>`}
-      ${sync}
-    </div>
-    <div class="body">${body}</div>
-    ${foot ? `<div class="foot">${foot}</div>` : ''}${fab}
-    ${sub ? '' : `<nav class="nav">${tabs().map(([id, label, icon]) => `<a data-act="tab" data-arg="${id}" class="${S.tab === id ? 'on' : ''}">${ic(icon)}${label}</a>`).join('')}</nav>`}`;
-  acts = { back, tab: setTab, sync: async () => { await flush(); render(); toast(S.outbox.length ? 'Hələ internet yoxdur' : 'Hamısı göndərildi'); }, ...a };
+function page({ title, body, foot = '', fab = '', a = {}, pending = false }) {
+  const sub = S.stack.length > 0, view = currentView();
+  const root = $('#app'), key = `${view.name}:${typeof view.arg === 'object' ? view.arg?.id ?? '' : view.arg ?? ''}`;
+  const changed = root.dataset.page !== key || root.dataset.pending === 'true';
+  const scroll = !pending && !changed ? (root.querySelector('.body')?.scrollTop || 0) : 0;
+  root.dataset.page = key;
+  root.dataset.pending = String(pending);
+  const sync = S.outbox.length
+    ? `<button class="sync" data-act="sync" aria-label="${S.outbox.length} göndərilməmiş əməliyyat">${ic('rotate', 'sm')}${S.outbox.length}</button>` : '';
+  root.innerHTML = `
+    <header class="topbar">
+      <div class="brand">${sub ? `<button class="iconbtn back-button" data-act="back" aria-label="Geri">${ic('back')}</button>`
+        : '<span class="mark"><img src="logo.png" alt="" width="34" height="32"></span>'}<span class="wm">Xanlıqlar</span></div>
+      <div class="topbar-actions">${sync}<button class="iconbtn notice-toggle" id="notice-toggle" data-act="notices" aria-label="Bildirişlər" aria-haspopup="dialog">
+        ${ic('bell')}<span class="notice-count" id="notice-count" aria-hidden="true" hidden></span>
+      </button></div>
+    </header>
+    <main class="body${changed && !pending ? ' page-enter' : ''}" aria-labelledby="screen-title" aria-busy="${pending}">
+      <div class="screen-head">${view.name !== 'dash' ? `<span class="screen-art">${art(ART[view.name], 'home')}</span>` : ''}<h1 id="screen-title">${title}</h1>${fab ? `<div class="screen-actions">${fab}</div>` : ''}</div>
+      ${body}
+    </main>
+    ${foot ? `<div class="foot">${foot}</div>` : ''}
+    ${sub ? '' : `<nav class="nav" aria-label="Əsas menyu">${tabs().map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}" ${S.tab === id ? 'class="on" aria-current="page"' : ''}><span class="nav-icon">${art(ART[id], icon)}</span><span>${label}</span></button>`).join('')}</nav>`}`;
+  acts = { back, tab: setTab, notices: showNotices, sync: async () => { await flush(); render(); toast(S.outbox.length ? 'Hələ internet yoxdur' : 'Hamısı göndərildi'); }, ...a };
+  if (scroll) root.querySelector('.body').scrollTop = scroll;
+  focusActions(root);
+  paintNotices();
 }
-const loading = title => page({ title, body: '<div class="empty">Yüklənir…</div>' });
+const loading = title => page({ title, pending: true, body: '<div class="empty" role="status">Yüklənir…</div>' });
 const field = (icon, label, inner, extra = '', cls = '') => `<label class="field ${cls}"><span class="ic">${ic(icon, 'sm')}</span><div class="t"><small>${label}</small>${inner}</div>${extra}</label>`;
 const inp = (id, val = '', attrs = '') => `<input id="${id}" value="${esc(val)}" ${attrs}>`;
 const sel = (id, opts, val, first) => `<select id="${id}">${first != null ? `<option value="">${first}</option>` : ''}${opts.map(o => `<option value="${esc(o.id)}" ${String(o.id) === String(val ?? '') ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
@@ -150,17 +213,142 @@ const zonesActive = () => S.boot.zones.filter(z => z.active);
 const lrow = (av, title, sub, right, act, arg, avStyle = '') => `<div class="lrow" ${act ? `data-act="${act}" data-arg="${esc(arg)}"` : ''}><span class="av" style="${avStyle}">${av}</span><div class="mn"><b>${esc(title)}</b><small>${esc(sub)}</small></div>${right}</div>`;
 async function busy(el, fn) { el.disabled = true; try { await fn(); } finally { el.disabled = false; } }
 
+// ── bildirişlər ─────────────────────────────────────────────────────────────
+const notices = { owner: '', items: [], read: new Set(), loaded: false, error: '', inflight: null };
+
+function resetNotices() {
+  $('#notice-dialog')?.remove();
+  Object.assign(notices, { owner: '', items: [], read: new Set(), loaded: false, error: '', inflight: null });
+}
+
+function noticeItems() {
+  const items = [...notices.items], release = S.boot?.release, app = shell();
+  if (release?.version && (!app || release.versionCode > app.code)) {
+    items.unshift({ key: 'release:' + release.versionCode, kind: 'release', label: 'Android ' + release.version + ' hazırdır',
+      detail: 'Tətbiqi yenilə', at: release.publishedAt });
+  }
+  if (S.outbox.length) items.unshift({ key: 'queue:' + S.outbox.length, kind: 'queue',
+    label: S.outbox.length + ' əməliyyat göndərilməyi gözləyir', detail: 'Sinxronizasiyanı yoxla' });
+  return items;
+}
+
+function paintNotices() {
+  const items = noticeItems(), count = items.filter(item => !notices.read.has(item.key)).length;
+  const bell = $('#notice-toggle'), badge = $('#notice-count');
+  if (bell && badge) {
+    bell.setAttribute('aria-label', count ? 'Bildirişlər, ' + count + ' oxunmamış' : 'Bildirişlər');
+    badge.hidden = !count;
+    badge.textContent = count > 9 ? '9+' : String(count);
+  }
+  const list = $('#notice-list');
+  if (!list) return;
+  const active = document.activeElement?.dataset.noticeKey;
+  const icon = { order: 'orders', missed: 'phone', release: 'settings', queue: 'wallet' };
+  list.innerHTML = items.length ? items.map(item => `
+    <button type="button" class="notice-row${notices.read.has(item.key) ? '' : ' unread'}" data-notice-key="${esc(item.key)}">
+      <span class="notice-art">${art(icon[item.kind], 'bell')}</span>
+      <span class="notice-copy"><strong>${esc(item.label)}</strong><small>${esc(item.detail)}${item.at ? ' · ' + esc(tlabel(item.at)) : ''}</small></span>
+      ${ic('forward', 'sm')}
+    </button>`).join('') : `<p class="notice-empty">${esc(notices.error || (notices.loaded ? 'Hələ bildiriş yoxdur.' : 'Bildirişlər yüklənir…'))}</p>`;
+  $('#notice-mark').hidden = !count;
+  if (active) [...list.children].find(child => child.dataset.noticeKey === active)?.focus();
+}
+
+function readNotices(keys) {
+  keys.forEach(key => notices.read.add(key));
+  store('notice-read:' + notices.owner, [...notices.read].slice(-160));
+  paintNotices();
+}
+
+async function syncNotices() {
+  if (!S.token || !S.boot?.user || notices.inflight) return;
+  const token = S.token, owner = U().id;
+  if (notices.owner !== owner) {
+    notices.owner = owner; notices.read = new Set(load('notice-read:' + owner, []));
+  }
+  const request = http('GET', 'notifications');
+  notices.inflight = request;
+  try {
+    const { items, release } = await request;
+    if (token !== S.token) return;
+    const known = new Set(notices.items.map(item => item.key));
+    const fresh = items.find(item => !known.has(item.key) && !notices.read.has(item.key));
+    if (notices.loaded && fresh && !document.hidden && !$('#notice-dialog')?.open) toast(fresh.label);
+    notices.items = items; notices.loaded = true; notices.error = '';
+    S.boot.release = release;
+    paintNotices();
+  } catch (e) {
+    if (token !== S.token) return;
+    notices.error = isNet(e) ? 'Bildirişlər üçün internet bağlantısı lazımdır.' : 'Bildirişlər yüklənmədi.';
+    paintNotices();
+  } finally {
+    if (notices.inflight === request) notices.inflight = null;
+  }
+}
+
+function closeNotices(after) {
+  const dialog = $('#notice-dialog');
+  if (!dialog?.open || dialog.classList.contains('closing')) return false;
+  dialog.classList.add('closing');
+  const finish = () => {
+    if (!dialog.isConnected) return;
+    dialog.close(); dialog.remove(); $('#notice-toggle')?.focus();
+    after?.();
+  };
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
+  else setTimeout(finish, 155);
+  return true;
+}
+
+function openNotice(item) {
+  readNotices([item.key]);
+  closeNotices(() => {
+    if (item.kind === 'order') go('noticeOrder', item.id);
+    else if (item.kind === 'missed') go('talk');
+    else if (item.kind === 'release') go('settings');
+    else flush().then(() => { render(); toast(S.outbox.length ? 'Göndərilməmiş əməliyyatlar var' : 'Hamısı göndərildi'); });
+  });
+}
+
+function showNotices() {
+  if ($('#notice-dialog')?.open) return;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'notice-dialog'; dialog.className = 'notice-dialog'; dialog.setAttribute('aria-labelledby', 'notice-title');
+  dialog.innerHTML = `<div class="notice-head"><h2 id="notice-title">Bildirişlər</h2>
+      <button class="iconbtn notice-close" type="button" data-notice-control="close" aria-label="Bağla" autofocus>${ic('close')}</button>
+    </div><div id="notice-list" class="notice-list"></div>
+    <button class="notice-mark" id="notice-mark" type="button" data-notice-control="read" hidden>Hamısını oxunmuş et</button>`;
+  dialog.addEventListener('cancel', e => { e.preventDefault(); closeNotices(); });
+  dialog.addEventListener('click', e => {
+    if (e.target.closest('[data-notice-control="close"]')) return closeNotices();
+    if (e.target.closest('[data-notice-control="read"]')) return readNotices(noticeItems().map(item => item.key));
+    const key = e.target.closest('[data-notice-key]')?.dataset.noticeKey;
+    const item = noticeItems().find(row => row.key === key);
+    if (item) return openNotice(item);
+    if (e.target !== dialog) return;
+    const r = dialog.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeNotices();
+  });
+  document.body.append(dialog);
+  paintNotices();
+  dialog.showModal();
+  syncNotices();
+}
+
 // ── giriş ───────────────────────────────────────────────────────────────────
 views.login = () => {
+  renderVersion++;
+  delete $('#app').dataset.page;
+  delete $('#app').dataset.pending;
   $('#app').innerHTML = `
     <form class="login" id="lf">
       <img src="logo.png" alt="Qazax Xanlıqlar" width="132" height="121" style="display:block;margin:0 auto 6px">
-      <p class="tl" style="margin-top:12px">Hesabınızla daxil olun</p>
-      <label class="inp">${ic('at', 'sm')}<input id="login" placeholder="Login" autocomplete="username" autocapitalize="none" required></label>
-      <label class="inp">${ic('lock', 'sm')}<input id="password" type="password" placeholder="Parol" autocomplete="current-password" required></label>
-      <div class="err" id="err"></div>
+      <h1>Hesabınıza daxil olun</h1>
+      <label class="inp">${ic('at', 'sm')}<input id="login" aria-label="Login" placeholder="Login" autocomplete="username" autocapitalize="none" required></label>
+      <label class="inp">${ic('lock', 'sm')}<input id="password" aria-label="Parol" type="password" placeholder="Parol" autocomplete="current-password" required></label>
+      <div class="err" id="err" role="status"></div>
       <button class="btn primary" id="lb">Daxil ol</button>
-      <div class="roleflags"><span class="rf">${ic('truck', 'sm')}Sürücü</span><span class="rf">${ic('user', 'sm')}Satıcı</span><span class="rf">${ic('shield', 'sm')}Super admin</span></div>
+      <div class="roleflags"><span class="rf">${art('transit', 'truck')}Sürücü</span><span class="rf">${art('customers', 'user')}Satıcı</span><span class="rf">${art('staff', 'shield')}Super admin</span></div>
     </form>`;
   $('#lf').onsubmit = async e => {
     e.preventDefault();
@@ -186,10 +374,16 @@ const orderCard = o => `
     <div class="route"><div class="stop"><span class="mk"></span>${esc(o.address || 'Ünvan yoxdur')}</div>
       ${P().orders ? `<div class="stop" style="color:var(--muted);font-size:12px"><span class="mk" style="border-color:var(--line)"></span>${esc(o.driver_name || 'Sürücü təyin edilməyib')} · ${esc(zn(o.zone_id))}</div>` : ''}</div>
   </div>`;
-views.orders = async () => {
+views.orders = async (_, current) => {
   const d = pd(OV.day), mon = addDays(OV.day, -((d.getDay() + 6) % 7)), sun = addDays(mon, 6);
   if (!$('#app .days')) loading('Sifarişlər');
-  OV.rows = await get(`orders?from=${mon}&to=${sun}${OV.driver ? '&driver=' + OV.driver : ''}${OV.zone ? '&zone=' + OV.zone : ''}`, true);
+  const rows = await get(`orders?from=${mon}&to=${sun}${OV.driver ? '&driver=' + OV.driver : ''}${OV.zone ? '&zone=' + OV.zone : ''}`, true);
+  if (!current()) return;
+  OV.rows = rows;
+  paintOrderWeek(mon, sun);
+};
+
+function paintOrderWeek(mon, sun) {
   const live = OV.rows.filter(o => ostatus(o) !== 'cancelled');
   const dayRows = OV.rows.filter(o => o.plan_date === OV.day);
   const cnt = st => dayRows.filter(o => ostatus(o) === st).length;
@@ -198,26 +392,31 @@ views.orders = async () => {
   page({
     title: 'Sifarişlər',
     body: `
-      <div class="card hello"><span class="ava">${ic(U().role === 'driver' ? 'truck' : 'user')}</span>
+      <div class="card hello"><span class="ava">${U().role === 'driver' ? art('transit', 'truck') : art('customers', 'user')}</span>
         <div><b>Salam, ${esc(U().name)}</b><div class="sub">${esc(ROLE[U().role])}${U().zone_id ? ' · ' + esc(zn(U().zone_id)) : ''} · <b class="num" style="color:var(--green-ink)">${live.filter(o => o.plan_date === today()).length}</b> sifariş bu gün</div></div></div>
-      <div class="sec"><h2>Həftəlik plan</h2><span class="weeknav"><button data-act="week" data-arg="-7" aria-label="Əvvəlki həftə">‹</button><a>${dlabel(mon)} – ${dlabel(sun)}</a><button data-act="week" data-arg="7" aria-label="Növbəti həftə">›</button></span></div>
-      <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i); return `<div class="day ${day === OV.day ? 'on' : ''}" data-act="day" data-arg="${day}"><small>${DOW[pd(day).getDay()]}</small><div class="d num">${pd(day).getDate()}</div><span class="n num">${live.filter(o => o.plan_date === day).length}</span></div>`; }).join('')}</div>
+      <div class="sec order-week"><h2>Həftəlik plan</h2><div class="weeknav"><button data-act="week" data-arg="-7" aria-label="Əvvəlki həftə">‹</button><span>${pd(mon).getMonth() === pd(sun).getMonth() ? pd(mon).getDate() + '–' + dlabel(sun) : dlabel(mon) + ' – ' + dlabel(sun)}</span><button data-act="week" data-arg="7" aria-label="Növbəti həftə">›</button></div></div>
+      <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i); return `<button type="button" class="day ${day === OV.day ? 'on' : ''}" data-act="day" data-arg="${day}" aria-pressed="${day === OV.day}" aria-label="${overviewDate(day)}"><small>${DOW[pd(day).getDay()]}</small><span class="d num">${pd(day).getDate()}</span><span class="n num">${live.filter(o => o.plan_date === day).length}</span></button>`; }).join('')}</div>
       <div class="tiles">
         <div class="tile"><div class="lbl">${ic('box', 'sm')}Çatdırılan</div><div class="v num">${cnt('completed')}<span class="c">/${dayLive.length}</span></div></div>
         <div class="tile"><div class="lbl">${ic('wallet', 'sm')}Yığılan</div><div class="v num">${num(dayRows.reduce((s, o) => s + o.paid, 0))} <span class="c">₼</span></div></div>
       </div>
-      ${P().orders ? `<div class="filters" style="margin-top:12px">${sel('fdriver', S.boot.drivers, OV.driver, 'Bütün sürücülər')}${sel('fzone', zonesActive(), OV.zone, 'Bütün zonalar')}</div>` : ''}
-      <div class="chips">${[['pending', 'Gözləyən'], ['completed', 'Tamamlanmış'], ['cancelled', 'Ləğv']].map(([k, l]) => `<span class="chip ${OV.status === k ? 'on' : ''}" data-act="status" data-arg="${k}">${l} <span class="ct num">${cnt(k)}</span></span>`).join('')}</div>
+      ${P().orders ? `<div class="filters" style="margin-top:12px">${sel('fdriver', S.boot.drivers, OV.driver, 'Sürücülər')}${sel('fzone', zonesActive(), OV.zone, 'Bütün zonalar')}</div>` : ''}
+      <div class="chips order-status" aria-label="Sifariş statusu">${[['pending', 'Gözləyən'], ['completed', 'Çatdırılıb'], ['cancelled', 'Ləğv']].map(([k, l]) => `<button type="button" class="chip ${OV.status === k ? 'on' : ''}" data-act="status" data-arg="${k}" aria-pressed="${OV.status === k}"><span>${l}</span><span class="ct num">${cnt(k)}</span></button>`).join('')}</div>
       ${shown.map(orderCard).join('') || '<div class="empty">Bu gün üçün sifariş yoxdur</div>'}`,
-    fab: `<button class="fab" data-act="new" aria-label="Yeni sifariş">${ic('plus')}</button>`,
+    fab: `<button class="fab" data-act="new" aria-label="Yeni sifariş">${ic('plus', 'sm')}<span>Yeni</span></button>`,
     a: {
-      day: v => { OV.day = v; render(); }, week: v => { OV.day = addDays(OV.day, +v); render(); },
-      status: v => { OV.status = v; render(); }, new: () => go('newOrder', {}),
+      day: v => { OV.day = v; paintOrderWeek(mon, sun); }, week: v => { OV.day = addDays(OV.day, +v); render(); },
+      status: v => { OV.status = v; paintOrderWeek(mon, sun); }, new: () => go('newOrder', {}),
       order: id => go('order', OV.rows.find(o => o.id === +id)),
     },
   });
-  $('.day.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   if (P().orders) { $('#fdriver').onchange = e => { OV.driver = e.target.value; render(); }; $('#fzone').onchange = e => { OV.zone = e.target.value; render(); }; }
+}
+
+views.noticeOrder = async (id, current) => {
+  loading('Sifariş');
+  const order = await get('orders/' + id);
+  if (current()) views.order(order);
 };
 
 views.order = o => {
@@ -274,8 +473,8 @@ views.order = o => {
 };
 
 views.newOrder = N => {
-  N.items ??= Object.fromEntries(S.boot.products.filter(p => p.active).map((p, i) => [p.id, i === 0 ? 1 : 0]));
-  N.date ??= today(); N.driver ??= ''; N.note ??= '';
+  N.items = N.items ?? Object.fromEntries(S.boot.products.filter(p => p.active).map((p, i) => [p.id, i === 0 ? 1 : 0]));
+  N.date = N.date ?? today(); N.driver = N.driver ?? ''; N.note = N.note ?? '';
   const c = N.customer, prods = S.boot.products.filter(p => p.active);
   const total = prods.reduce((s, p) => s + p.price * (N.items[p.id] || 0), 0);
   const keep = () => { if ($('#ndate')) { N.date = val('ndate'); N.note = val('nnote'); if ($('#ndriver')) N.driver = val('ndriver'); if ($('#nzone')) N.zone = val('nzone'); } };
@@ -301,7 +500,8 @@ views.newOrder = N => {
         if (!c) return toast('Müştəri seçin');
         const items = Object.entries(N.items).filter(([, q]) => q > 0).map(([product_id, qty]) => ({ product_id: +product_id, qty }));
         if (!items.length) return toast('Məhsul sayı 0-dır');
-        const r = await send('POST', 'orders', { client_uuid: N.uuid ??= uuid(), customer_id: c.id, items, plan_date: N.date, zone_id: N.zone || null, driver_id: N.driver || null, note: N.note }, true);
+        N.uuid = N.uuid ?? uuid();
+        const r = await send('POST', 'orders', { client_uuid: N.uuid, customer_id: c.id, items, plan_date: N.date, zone_id: N.zone || null, driver_id: N.driver || null, note: N.note }, true);
         if (!r.queued) toast(r.driver_name ? `Yaradıldı — sürücü: ${r.driver_name}` : (r.driver_id ? 'Sifariş yaradıldı' : 'Yaradıldı — bu zonada sürücü yoxdur, əl ilə təyin edin'));
         back();
       }),
@@ -315,7 +515,9 @@ views.pick = N => {
   page({ title: 'Müştəri seç', body: `<div class="search">${ic('search', 'sm')}<input id="pq" placeholder="Ad, telefon və ya nömrə" autofocus></div><div class="card" id="plist"><div class="empty">Axtarmaq üçün yazın</div></div>`,
     a: { choose: id => { N.customer = views.pick.rows.find(c => c.id === +id); N.zone = undefined; back(); } } });
   const search = async () => {
-    const { rows } = await get('customers?q=' + encodeURIComponent(val('pq')));
+    const input = $('#pq'), query = input.value.trim();
+    const { rows } = await get('customers?q=' + encodeURIComponent(query));
+    if ($('#pq') !== input || input.value.trim() !== query) return;
     views.pick.rows = rows;
     $('#plist').innerHTML = rows.map(c => lrow(esc(initials(c.name)), c.name, `${c.phone || ''} · ${zn(c.zone_id)}`, '', 'choose', c.id)).join('') || '<div class="empty">Tapılmadı</div>';
   };
@@ -330,32 +532,37 @@ const custRow = c => lrow(esc(initials(c.name)), c.name, `${c.phone || 'telefon 
 function fillCustomers() {
   const el = $('#clist');
   if (el) el.innerHTML = (CV.rows.map(custRow).join('') || '<div class="empty">Müştəri tapılmadı</div>') + (CV.end ? '' : `<button class="btn ghost" data-act="more" style="margin-top:10px">Daha çox</button>`);
+  focusActions(el);
 }
-async function loadCustomers(more) {
+async function loadCustomers(more, current) {
+  const request = CV.request = (CV.request || 0) + 1;
   const r = await get(`customers?q=${encodeURIComponent(CV.q)}&filter=${CV.filter}&zone=${CV.zone}&offset=${more ? CV.rows.length : 0}`);
+  if (!current() || request !== CV.request) return;
   CV.rows = more ? CV.rows.concat(r.rows) : r.rows; CV.counts = r.counts; CV.end = r.rows.length < 50;
   fillCustomers();
+  return true;
 }
-views.customers = async () => {
+views.customers = async (_, current) => {
   if (!$('#clist')) loading('Müştərilər');
-  await loadCustomers();
+  if (!await loadCustomers(false, current)) return;
   page({
     title: 'Müştərilər',
     body: `<div class="search">${ic('search', 'sm')}<input id="cq" placeholder="Ad və ya telefon axtar…" value="${esc(CV.q)}"></div>
-      <div class="chips" style="margin:0 1px 10px">${[['', 'Hamısı', CV.counts.total], ['debt', 'Borclu', CV.counts.debt], ['paid', 'Borcsuz', CV.counts.total - CV.counts.debt], ['inactive', 'Passiv', CV.counts.inactive]].map(([k, l, n]) => `<span class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}">${l} <span class="ct num">${n ?? ''}</span></span>`).join('')}</div>
+      <div class="chips customer-status" aria-label="Müştəri statusu">${[['', 'Hamısı', CV.counts.total], ['debt', 'Borclu', CV.counts.debt], ['paid', 'Borcsuz', CV.counts.total - CV.counts.debt], ['inactive', 'Passiv', CV.counts.inactive]].map(([k, l, n]) => `<button type="button" class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}" aria-pressed="${CV.filter === k}"><span>${l}</span><span class="ct num">${n ?? ''}</span></button>`).join('')}</div>
       ${U().role === 'driver' && U().zone_id ? '' : `<div class="filters" style="margin-bottom:10px">${sel('czone', zonesActive(), CV.zone, 'Bütün zonalar')}</div>`}
       <div class="card" id="clist"></div>`,
-    fab: P().customers_edit ? `<button class="fab" style="${S.stack.length ? 'bottom:20px' : ''}" data-act="add" aria-label="Yeni müştəri">${ic('plus')}</button>` : '',
-    a: { filter: v => { CV.filter = v; render(); }, more: () => loadCustomers(true), add: () => go('custForm', null), cust: id => go('customer', +id) },
+    fab: P().customers_edit ? `<button class="fab" style="${S.stack.length ? 'bottom:20px' : ''}" data-act="add" aria-label="Yeni müştəri">${ic('plus', 'sm')}<span>Yeni</span></button>` : '',
+    a: { filter: v => { CV.filter = v; render(); }, more: (_, el) => busy(el, () => loadCustomers(true, current)), add: () => go('custForm', null), cust: id => go('customer', +id) },
   });
   fillCustomers();
-  $('#cq').oninput = e => { CV.q = e.target.value.trim(); clearTimeout(CV.t); CV.t = setTimeout(() => loadCustomers().catch(er => toast(er.message)), 300); };
+  $('#cq').oninput = e => { CV.q = e.target.value.trim(); clearTimeout(CV.t); CV.t = setTimeout(() => { if (current()) loadCustomers(false, current).catch(er => toast(er.message)); }, 300); };
   if ($('#czone')) $('#czone').onchange = e => { CV.zone = e.target.value; render(); };
 };
 
-views.customer = async id => {
+views.customer = async (id, current) => {
   loading('Müştəri');
   const c = await get('customers/' + id);
+  if (!current()) return;
   const d = daysAgo(c.last_order_at);
   page({
     title: 'Müştəri',
@@ -436,9 +643,10 @@ views.custForm = c => {
 // ── zəng mərkəzi ────────────────────────────────────────────────────────────
 const RESULTS = ['Sifariş verəcək', 'Fikirləşəcək', 'Sonra zəng', 'İmtina', 'Nömrə səhvdir', 'Bidon qaytaracaq', 'Digər'];
 const CL = { skip: 0, talked: null, result: '' };
-views.calls = async () => {
+views.calls = async (_, current) => {
   if (!$('#cnote')) loading('Zəng mərkəzi');
   const r = await get('calls/next?skip=' + CL.skip), c = r.customer, d = c && daysAgo(c.last_order_at);
+  if (!current()) return;
   const note = $('#cnote')?.value || '';
   page({
     title: 'Zəng mərkəzi',
@@ -468,9 +676,10 @@ views.calls = async () => {
 
 // ── borclar ─────────────────────────────────────────────────────────────────
 const DV = { zone: '' };
-views.debts = async () => {
+views.debts = async (_, current) => {
   loading('Borclar');
   const r = await get('debts?zone=' + DV.zone);
+  if (!current()) return;
   page({
     title: 'Borclar',
     body: `<div class="card herodebt"><div style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:7px"><span style="color:var(--red)">${ic('alert', 'sm')}</span>Ümumi borc</div>
@@ -484,9 +693,10 @@ views.debts = async () => {
 
 // ── kassa və xərc ───────────────────────────────────────────────────────────
 const KV = { staff: '' };
-views.cash = async () => {
+views.cash = async (_, current) => {
   loading('Kassa hesabatı');
   const r = await get('cash' + (KV.staff ? '?staff=' + KV.staff : ''), true);
+  if (!current()) return;
   page({
     title: 'Kassa hesabatı',
     body: `${U().role === 'super' ? `<div class="filters" style="margin-bottom:10px">${sel('kstaff', S.boot.drivers, KV.staff, 'Mənim kassam')}</div>` : ''}
@@ -503,7 +713,7 @@ views.cash = async () => {
 };
 const EXP_CATS = ['Yanacaq', 'Təmir', 'Yemək', 'Cərimə', 'Daşınma', 'Digər'];
 views.expense = X => {
-  X.cat ??= X.hand ? 'təhvil' : EXP_CATS[0]; X.uuid ??= uuid();
+  X.cat = X.cat ?? (X.hand ? 'təhvil' : EXP_CATS[0]); X.uuid = X.uuid ?? uuid();
   page({
     title: X.hand ? 'Şirkətə təhvil ver' : 'Xərc əlavə et',
     body: `<div class="eyebrow">KASSA ƏMƏLİYYATI</div>
@@ -525,28 +735,55 @@ views.expense = X => {
 
 // ── icmal və hesabatlar ─────────────────────────────────────────────────────
 const bars = (series, labels = true) => { const max = Math.max(1, ...series.map(s => s.sales)); return `<div class="bars" style="${labels ? 'margin-bottom:20px' : 'gap:3px'}">${series.map(s => `<div class="b ${s.day === today() ? 'on' : ''}" title="${dlabel(s.day)}: ${m(s.sales)}"><i style="height:${Math.round(s.sales / max * 100)}%"></i>${labels ? `<span>${DOW[pd(s.day).getDay()]}</span>` : ''}</div>`).join('')}</div>`; };
-views.dash = async () => {
-  if (!$('#app .statg')) loading('İcmal');
-  const r = await get('dashboard', true), t = pd(today());
+views.dash = async (_, current) => {
+  if (!$('#app .overview-metrics')) loading('İcmal');
+  const r = await get('dashboard', true);
+  if (!current()) return;
+  const date = today(), week = r.week;
+  const maxSale = Math.max(0, ...week.map(d => Number(d.sales)));
+  const scale = Math.max(10, Math.ceil(maxSale / 10) * 10);
+  const debt = m(r.debt).replace(/ /g, '\u00a0'), compactDebt = debt.length > 10 ? ' long-amount' : '';
   page({
     title: 'İcmal',
-    body: `<div style="font-size:12.5px;color:var(--muted);margin:4px 2px 12px">${DOW[t.getDay()]}, ${dlabel(today())}</div>
-      <div class="statg">
-        <div class="st"><div class="l">${ic('box', 'sm')}Sifariş</div><div class="n num">${r.orders}</div></div>
-        <div class="st accent"><div class="l">${ic('check', 'sm')}Çatdırılan</div><div class="n num">${r.completed}</div></div>
-        <div class="st"><div class="l">${ic('coin', 'sm')}Bu gün yığılan</div><div class="n num">${m(r.revenue)}</div></div>
-        <div class="st debt" data-act="debts"><div class="l">${ic('alert', 'sm')}Ümumi borc</div><div class="n num">${m(r.debt)}</div></div>
-      </div>
-      <div class="sec"><h2>Son 7 gün — satış</h2><a data-act="reports">Hesabatlar</a></div><div class="card">${bars(r.week)}</div>
-      <div class="sec"><h2>Sürücülər — bu gün</h2><a data-act="gps">Canlı xəritə</a></div>
-      <div class="card">${r.drivers.map(d => lrow(ic('truck', 'sm'), d.name, zn(d.zone_id), `<span class="rt num" style="color:var(--green-ink)">${d.done}/${d.total}</span>`)).join('') || '<div class="empty">Sürücü yoxdur — "Daha çox → İşçilər"dən əlavə edin</div>'}</div>`,
-    a: { reports: () => go('reports'), gps: () => go('gps'), debts: () => go('debts') },
+    body: `<p class="overview-date">${ic('cal', 'sm')}<time datetime="${date}">${overviewDate(date)}</time></p>
+      <section class="overview-hero" aria-labelledby="overview-revenue">
+        <img class="overview-bottle" src="art/r105/bottle.webp" alt="Xanlıqlar 19 litrlik su bidonu" width="166" height="191">
+        <p id="overview-revenue">Bu gün yığılan</p><div class="overview-amount num"><strong>${num(r.revenue)}</strong> <span>₼</span></div>
+        <button type="button" class="hero-link" data-act="reports">Hesabatlar ${ic('forward', 'sm')}</button>
+      </section>
+      <dl class="overview-metrics" aria-label="Günün göstəriciləri">
+        <div><dt>${ic('box', 'sm')}Sifariş</dt><dd class="num">${num(r.orders)}</dd></div>
+        <div><dt>${ic('check', 'sm')}Çatdırılan</dt><dd class="num overview-delivered">${num(r.completed)}</dd></div>
+        <div><dt>${ic('wallet', 'sm')}Ümumi borc</dt><dd class="num overview-owed${compactDebt}"><span>${debt}</span>
+        ${P().debts ? '<button type="button" class="metric-action" aria-label="Ümumi borca bax" data-act="debts"></button>' : ''}</dd></div>
+      </dl>
+      <section aria-labelledby="overview-sales"><div class="sec"><h2 id="overview-sales">Son 7 gün — satış</h2></div>
+        ${maxSale ? `<div class="card overview-chart" style="--days:${Math.max(1, week.length)}">
+          <div class="chart-axis num" aria-hidden="true"><span>${num(scale)}</span><span>${num(scale / 2)}</span><span>0</span></div>
+          <div class="chart-plot">
+            ${week.map((d, i) => `<button class="chart-bar num" type="button" data-act="sales-day" data-arg="${i}"
+              aria-label="${dlabel(d.day)} · ${m(d.sales)}" aria-pressed="${d.day === date}"><i aria-hidden="true" style="--bar:${Math.max(0, d.sales / scale * 100)}%"></i><span aria-hidden="true">${pd(d.day).getDate()}</span></button>`).join('')}
+            <output class="chart-output" aria-live="polite"></output>
+          </div>
+        </div>` : `<div class="card chart-no-data">${art('overview', 'chart')}<p>Bu 7 gündə satış qeydə alınmayıb.</p></div>`}
+      </section>
+      <section aria-labelledby="overview-drivers"><div class="sec overview-drivers-head"><h2 id="overview-drivers">Sürücülər — bu gün</h2>${P().gps ? `<button class="section-link" data-act="gps">Canlı xəritə ${ic('forward', 'sm')}</button>` : ''}</div>
+        <div class="card overview-drivers">${r.drivers.map(d => lrow(art('transit', 'truck'), d.name, zn(d.zone_id), `<span class="rt num">${d.done} / ${d.total}</span>`)).join('') || '<div class="empty">Sürücü yoxdur</div>'}</div>
+      </section>`,
+    a: {
+      reports: () => go('reports'), gps: () => go('gps'), debts: () => go('debts'),
+      'sales-day': (i, button) => {
+        document.querySelectorAll('.chart-bar').forEach(el => el.setAttribute('aria-pressed', String(el === button)));
+        $('.chart-output').textContent = dlabel(week[i].day) + ' · ' + m(week[i].sales);
+      },
+    },
   });
 };
 const RV = { period: 'week' };
-views.reports = async () => {
+views.reports = async (_, current) => {
   loading('Hesabatlar');
   const r = await get('reports?period=' + RV.period);
+  if (!current()) return;
   const list = (rows, unit) => rows.map(x => lrow(esc(initials(x.name)), x.name, `${x.orders} ${unit}`, `<span class="rt num" style="color:var(--green-ink)">${m(x.sales)}</span>`)).join('') || '<div class="empty">Məlumat yoxdur</div>';
   page({
     title: 'Hesabatlar',
@@ -569,12 +806,14 @@ views.reports = async () => {
 const GV = { map: null, markers: {}, units: [], sel: null };
 const ago = sec => { const mn = Math.max(0, Math.round(sec / 60)); return mn < 60 ? `${mn} dəq` : `${Math.floor(mn / 60)} saat ${mn % 60} dəq`; };
 function loadLeaflet() { // xəritə kitabxanası yalnız bu ekran açılanda yüklənir
-  return loadLeaflet.p ??= new Promise((ok, fail) => {
+  if (loadLeaflet.p) return loadLeaflet.p;
+  loadLeaflet.p = new Promise((ok, fail) => {
     document.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="vendor/leaflet.css">');
     const sc = document.createElement('script'); sc.src = 'vendor/leaflet.js'; sc.onload = ok;
     sc.onerror = () => { loadLeaflet.p = null; fail(new Error('Xəritə yüklənmədi — internet yoxdur')); };
     document.head.append(sc);
   });
+  return loadLeaflet.p;
 }
 // Maşının vəziyyəti: hərəkətdə / dayanıb / siqnal yoxdur (15 dəq-dən köhnə)
 function unitState(u, now) {
@@ -615,8 +854,10 @@ function mkMap(id, tiles, buttons = []) {
   bar.addTo(map);
   return map;
 }
-const carIcon = (u, st, label) => L.divIcon({ className: '', iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14],
-  html: `<svg class="ucar" viewBox="0 0 24 24" style="transform:rotate(${u.course || 0}deg)"><rect x="7" y="2" width="10" height="20" rx="3.2" fill="#e5322d" stroke="#fff" stroke-width="1.4"/><rect x="8.6" y="5.2" width="6.8" height="4" rx="1" fill="#fff" opacity=".9"/><rect x="8.6" y="15.6" width="6.8" height="2.6" rx=".8" fill="#fff" opacity=".7"/></svg>${label ? `<div class="ulabel"><i style="background:${st.color}"></i>${esc(label)}</div>` : ''}` });
+const carIcon = (u, st, label) => L.divIcon({
+  className: 'car-marker', iconSize: [41, 35], iconAnchor: [20, 17], popupAnchor: [0, -19],
+  html: `<span class="car-drawing" style="--unit-color:${st.color};--heading:${Number(u.course) || 0}deg">${art('transit', 'truck')}</span>${label ? `<div class="ulabel"><i style="background:${st.color}"></i>${esc(label)}</div>` : ''}`,
+});
 // Maşına yaxınlaş, pəncərəsini aç və izləməyə başla
 function focusUnit(id) {
   const u = GV.units.find(x => x.id === id), mk = GV.markers[id];
@@ -634,7 +875,8 @@ function drawUnits(r) {
     const st = unitState(u, r.now), ll = [u.lat, u.lon];
     pts.push(ll);
     const icon = carIcon(u, st, u.staff_name || u.name);
-    const mk = GV.markers[u.id] ??= L.marker(ll, { icon }).addTo(GV.map);
+    const mk = GV.markers[u.id] || L.marker(ll, { icon }).addTo(GV.map);
+    GV.markers[u.id] = mk;
     if (!mk._xan) { mk._xan = true; mk.on('click', () => focusUnit(u.id)); mk.on('popupclose', () => { if (GV.sel === u.id) GV.sel = null; }); }
     mk.setLatLng(ll).setIcon(icon).bindPopup(unitPopup(u, st), { maxWidth: 230, autoPan: false });
     if (GV.sel === u.id && GV.follow) GV.map.panTo(ll); // seçilmiş maşın izlənir
@@ -642,15 +884,18 @@ function drawUnits(r) {
   if (!GV.fitted && pts.length) { GV.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 }); GV.fitted = true; }
   $('#gcount').textContent = `${r.units.length} maşın · Wialon`;
   $('#glist').innerHTML = r.units.map(u => { const st = unitState(u, r.now);
-    return lrow(ic('truck', 'sm'), unitTitle(u), [u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'), u.ignition != null ? (u.ignition ? 'mühərrik işləyir' : 'mühərrik sönülü') : '', u.voltage != null ? u.voltage + ' V' : ''].filter(Boolean).join(' · '),
+    return lrow(art('transit', 'truck'), unitTitle(u), [u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'), u.ignition != null ? (u.ignition ? 'mühərrik işləyir' : 'mühərrik sönülü') : '', u.voltage != null ? u.voltage + ' V' : ''].filter(Boolean).join(' · '),
       `<span class="badge" style="background:color-mix(in srgb, ${st.color} 14%, #fff);color:${st.color}">${esc(st.text)}</span><button class="iconbtn" data-act="unit" data-arg="${esc(u.id)}" aria-label="Ətraflı">${chev}</button>`, 'focus', u.id,
-      `background:${st.color};color:#fff`); }).join('') || '<div class="empty">Maşın tapılmadı</div>';
+      'background:var(--green-wash)'); }).join('') || '<div class="empty">Maşın tapılmadı</div>';
+  focusActions($('#glist'));
 }
-views.gps = async () => {
+views.gps = async (_, current) => {
   loading('Canlı xəritə');
   const r = await get('gps');
+  if (!current()) return;
   if (!r.configured) return page({ title: 'Canlı xəritə', body: '<div class="empty">Wialon tokeni serverdə qurulmayıb.</div>' });
   await loadLeaflet();
+  if (!current()) return;
   page({
     title: 'Canlı xəritə',
     body: `<div id="gmap" class="mapframe"></div>
@@ -670,7 +915,7 @@ views.gps = async () => {
   timer = setInterval(async () => {
     try {
       const n = await get('gps');
-      if (!$('#gmap')) return;
+      if (!current() || !$('#gmap')) return;
       if (GV.gurtam && n.tiles && n.tiles !== GV.gurtam._url) GV.gurtam.setUrl(n.tiles); // Wialon sessiyası yeniləndi
       drawUnits(n);
     } catch { /* növbəti cəhddə */ }
@@ -683,10 +928,11 @@ const dur = sec => { const mn = Math.round(sec / 60); return mn < 60 ? `${mn} d�
 const hm = t => new Date(t * 1000).toLocaleTimeString('az', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Baku' });
 const stat = (icon, label, value, cls = '') => `<div class="st ${cls}"><div class="l">${ic(icon, 'sm')}${label}</div><div class="n num" style="font-size:20px">${value}</div></div>`;
 const kv = (k, v) => v == null || v === '' ? '' : `<div class="kv"><span>${k}</span><b class="num">${esc(v)}</b></div>`;
-views.unit = async id => {
+views.unit = async (id, current) => {
   if (!UV.date || UV.unit !== id) { UV.date = today(); UV.unit = id; }
   loading('Maşın');
   const [r] = await Promise.all([get(`gps/day?unit=${encodeURIComponent(id)}&date=${UV.date}`), loadLeaflet()]);
+  if (!current()) return;
   const u = r.unit, d = r.day, st = unitState(u, r.now), isToday = UV.date === today();
   // Səfər və dayanacaqlar bir zaman xəttində
   const line = [...d.stops.map((x, i) => ({ ...x, stop: i + 1 })), ...d.trips].sort((a, b) => a.from - b.from);
@@ -769,15 +1015,16 @@ views.more = () => {
   page({
     title: 'Daha çox',
     body: `<div class="card hello"><span class="ava">${ic(U().role === 'driver' ? 'truck' : U().role === 'super' ? 'shield' : 'user')}</span><div><b>${esc(U().name)}</b><div class="sub">${ROLE[U().role]} · ${esc(U().login)}</div></div></div>
-      <div class="card" style="margin-top:11px">${items.map(([id, icon, t, s]) => lrow(ic(icon, 'sm'), t, s, '', 'open', id)).join('')}</div>
+      <div class="card" style="margin-top:11px">${items.map(([id, icon, t, s]) => lrow(art(ART[id], icon), t, s, '<span class="row-chevron">' + ic('forward', 'sm') + '</span>', 'open', id)).join('')}</div>
       <button class="btn ghost" style="margin-top:14px;color:var(--red);border-color:#f3cfcb" data-act="logout">Çıxış</button>`,
     a: { open: id => go(id), logout: async () => { if (S.outbox.length && !confirm(`${S.outbox.length} göndərilməmiş əməliyyat var. Çıxsanız, yenidən daxil olanda göndəriləcək. Davam edilsin?`)) return; await http('POST', 'logout').catch(() => {}); logoutLocal(); } },
   });
 };
 
-views.staff = async () => {
+views.staff = async (_, current) => {
   loading('İşçilər');
-  const rows = views.staff.rows = await get('staff');
+  const rows = await get('staff');
+  if (!current()) return;
   page({
     title: 'İşçilər',
     body: `<div class="card">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'super' ? 'shield' : 'user', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${s.zone_id ? ' · ' + zn(s.zone_id) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', 'edit', s.id)).join('')}</div>`,
@@ -851,9 +1098,10 @@ views.productForm = p => {
 
 // ── ayarlar + tətbiq yeniləməsi ─────────────────────────────────────────────
 const shell = () => window.XanApp ? { code: XanApp.versionCode(), name: XanApp.versionName() } : null;
-views.settings = async () => {
+views.settings = async (_, current) => {
   loading('Ayarlar');
   const rel = await get('app/version', true).catch(() => S.boot.release || {}), sh = shell(), st = S.boot.settings;
+  if (!current()) return;
   const newer = rel.versionCode && sh && rel.versionCode > sh.code;
   page({
     title: 'Ayarlar',
@@ -912,7 +1160,7 @@ function ring(on, incoming) {
   clearInterval(RTC.ringT); RTC.ringT = null; navigator.vibrate?.(0);
   if (!on) return;
   const beep = () => { try {
-    const ctx = RTC.ac ??= new AudioContext(), o = ctx.createOscillator(), g = ctx.createGain();
+    const ctx = RTC.ac || (RTC.ac = new AudioContext()), o = ctx.createOscillator(), g = ctx.createGain();
     ctx.resume(); o.frequency.value = incoming ? 880 : 440; g.gain.value = .15; o.connect(g).connect(ctx.destination);
     o.start(); o.stop(ctx.currentTime + (incoming ? .35 : .9));
   } catch { /* səs yoxdur */ } if (incoming) navigator.vibrate?.([300, 150, 300]); };
@@ -939,7 +1187,7 @@ function mkPc() {
 const drainIce = async () => { for (const c of RTC.pending.splice(0)) await RTC.pc.addIceCandidate(c).catch(() => {}); };
 async function callStart(peer, name, video) {
   if (RTC.call) return toast('Artıq zəngdəsiniz');
-  RTC.call = { id: crypto.randomUUID(), peer, name, video, out: true, state: 'calling' };
+  RTC.call = { id: uuid(), peer, name, video, out: true, state: 'calling' };
   callUI();
   try { await media(video); } catch (e) { return callClose(mediaErr(e)); }
   callUI();
@@ -1003,7 +1251,13 @@ const callActs = {
 function callUI() {
   let el = $('#call'); const c = RTC.call;
   clearInterval(RTC.tick);
-  if (!c) return el?.remove();
+  if (!c) {
+    if (!el) return;
+    el.querySelectorAll('video').forEach(video => { video.srcObject = null; });
+    el.classList.add('closing');
+    setTimeout(() => { if (el.classList.contains('closing')) el.remove(); }, 180);
+    return;
+  }
   if (!el) {
     el = document.createElement('div'); el.id = 'call'; document.body.append(el);
     el.addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) Promise.resolve(callActs[b.dataset.c]()).catch(err => toast(err.message)); });
@@ -1023,11 +1277,13 @@ function callUI() {
   $('#rv').srcObject = RTC.remote; $('#lv').srcObject = c.video ? RTC.local : null;
   if (c.state === 'active') RTC.tick = setInterval(() => { const n = Math.floor((Date.now() - c.t0) / 1000); if ($('#cstate')) $('#cstate').textContent = `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; }, 1000);
 }
-views.talk = async () => {
+views.talk = async (_, current) => {
   loading('Daxili zəng');
-  const r = await get('rtc/peers'), name = id => (r.peers.find(p => p.id === id) || r.history.find(h => h.peer_id === id) || {}).name || (r.history.find(h => h.peer_id === id) || {}).peer_name;
+  const r = await get('rtc/peers');
+  if (!current()) return;
+  const name = id => (r.peers.find(p => p.id === id) || r.history.find(h => h.peer_id === id) || {}).name || (r.history.find(h => h.peer_id === id) || {}).peer_name;
   const status = h => h.status === 'answered' ? `danışıq ${Math.floor(h.seconds / 60)}:${String(h.seconds % 60).padStart(2, '0')}` : h.status === 'declined' ? 'rədd edildi' : h.status === 'busy' ? 'məşğul idi' : h.outgoing ? 'cavab verilmədi' : 'buraxılmış';
-  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${ic(icon, 'sm')}</button>`;
+  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${art(icon, icon)}</button>`;
   page({
     title: 'Daxili zəng',
     body: `<div class="sec"><h2>İşçilər</h2><a>${r.peers.filter(p => p.online).length} nəfər tətbiqdədir</a></div>
@@ -1045,12 +1301,23 @@ views.talk = async () => {
 // ── başlanğıc ───────────────────────────────────────────────────────────────
 async function start() {
   try { S.boot = await get('bootstrap', true); } catch (e) { if (!S.token) return; if (!S.boot) { toast(e.message); return views.login(); } }
-  flush(); rtcLoop();
+  notices.owner = U().id; notices.read = new Set(load('notice-read:' + U().id, []));
+  flush(); rtcLoop(); syncNotices();
   setTab(tabs()[0][0]);
   const rel = S.boot.release, sh = shell();
   if (rel && sh && rel.versionCode > sh.code) { toast(`Yeni versiya var: v${rel.version}`); if (rel.mandatory) go('settings'); }
 }
-addEventListener('online', () => flush().then(() => S.token && S.boot && !S.stack.length && render()));
+addEventListener('online', () => { syncNotices(); flush().then(() => S.token && S.boot && !S.stack.length && render()); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNotices(); });
+setInterval(() => { if (!document.hidden) syncNotices(); }, 45000);
 setInterval(flush, 30000);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js?v=106').catch(() => {});
+if (window.visualViewport && !CSS.supports('height', '100dvh')) {
+  const viewport = window.visualViewport;
+  const fitViewport = () => {
+    if (viewport.scale === 1) document.documentElement.style.setProperty('--app-height', viewport.height + 'px');
+  };
+  viewport.addEventListener('resize', fitViewport);
+  fitViewport();
+}
 S.token ? start() : views.login();

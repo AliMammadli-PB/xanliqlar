@@ -267,6 +267,12 @@ on('GET', '/api/orders', ['orders', 'deliver'], async ({ u, qs }) => {
             AND ($4::int IS NULL OR o.zone_id = $4) ORDER BY o.plan_date, o.id`,
     [from, to, driver, +qs.get('zone') || null]);
 });
+on('GET', '/api/orders/:id', ['orders', 'deliver'], async ({ u, p }) => {
+  const order = await q1(`${ORDER_SELECT} WHERE o.id = $1 AND ($2::uuid IS NULL OR o.driver_id = $2)`,
+    [+p.id, can(u, 'orders') ? null : u.id]);
+  if (!order) throw new HttpError(404, 'Sifariş tapılmadı');
+  return order;
+});
 on('POST', '/api/orders', ['orders', 'deliver'], async ({ u, body }) => {
   need(isDate(body.plan_date), 'Plan günü seçilməyib');
   need(Array.isArray(body.items) && body.items.length, 'Məhsul seçilməyib');
@@ -520,6 +526,32 @@ on('GET', '/api/rtc/peers', 'auth', async ({ u }) => ({
                     WHERE $1 IN (c.from_id, c.to_id) ORDER BY c.created_at DESC LIMIT 40`, [u.id]),
 }));
 
+on('GET', '/api/notifications', 'auth', async ({ u }) => {
+  const allOrders = can(u, 'orders');
+  const [orders, missed] = await Promise.all([
+    allOrders || can(u, 'deliver') ? q(
+      `SELECT o.id, c.name, o.created_at
+       FROM orders o JOIN customers c ON c.id = o.customer_id
+       WHERE o.status <> 'cancelled' AND o.created_at >= now() - interval '14 days'
+         AND ($1::uuid IS NULL OR o.driver_id = $1)
+       ORDER BY o.created_at DESC, o.id DESC LIMIT 20`,
+      [allOrders ? null : u.id]) : [],
+    q(`SELECT c.id, c.video, c.created_at, s.name
+       FROM staff_calls c JOIN staff s ON s.id = c.from_id
+       WHERE c.to_id = $1 AND c.status = 'missed' AND c.created_at >= now() - interval '14 days'
+         AND (c.ended_at IS NOT NULL OR c.created_at < now() - interval '90 seconds')
+       ORDER BY c.created_at DESC LIMIT 20`, [u.id]),
+  ]);
+  const items = [
+    ...orders.map(o => ({ key: 'order:' + o.id, kind: 'order', id: o.id, label: 'Sifariş №' + o.id,
+      detail: o.name, at: o.created_at })),
+    ...missed.map(c => ({ key: 'missed:' + c.id, kind: 'missed',
+      label: c.video ? 'Buraxılmış görüntülü zəng' : 'Buraxılmış səsli zəng', detail: c.name, at: c.created_at })),
+  ];
+  items.sort((a, b) => b.at - a.at);
+  return { items: items.slice(0, 25), release: latestRelease() };
+});
+
 // İdarəetmə (yalnız super admin)
 on('GET', '/api/staff', 'admin', () =>
   q('SELECT id, name, login, role, permissions, phone, zone_id, wialon_unit_id, active FROM staff ORDER BY active DESC, role, name'));
@@ -593,7 +625,7 @@ on('GET', '/api/app/version', null, () => latestRelease() || {});
 
 // ── HTTP ────────────────────────────────────────────────────────────────────
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
+  '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json',
   '.apk': 'application/vnd.android.package-archive' };
 
 const ASSET_V = Math.max(...['app.js', 'app.css'].map(f => fs.statSync(path.join(__dirname, 'public', f)).mtimeMs)).toString(36);
