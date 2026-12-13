@@ -575,6 +575,22 @@ async function cli(arg) {
       if (z) { await q('UPDATE customers SET zone_id = $1 WHERE id = $2', [z, c.id]); n++; }
     }
     console.log(`zona tapıldı: ${n}`);
+  } else if (arg === '--set-password') { // parol stdin-dən oxunur: set-password.sh <login>
+    const password = fs.readFileSync(0, 'utf8').replace(/\r?\n$/, ''), login = process.argv[3] || '';
+    if (password.length < 6) throw new Error('Parol ən azı 6 simvol olmalıdır');
+    const { salt, hash } = hashPass(password);
+    const r = await q('UPDATE staff SET pass_hash = $1, pass_salt = $2 WHERE lower(login) = lower($3) RETURNING id', [hash, salt, login]);
+    if (!r.length) throw new Error('Belə login yoxdur: ' + login);
+    await q('DELETE FROM sessions WHERE staff_id = $1', [r[0].id]);
+    console.log('Parol dəyişdirildi: ' + login);
+  } else if (arg === '--set-admin') { // stdin: 1-ci sətir yeni login, 2-ci sətir yeni parol → ilk super adminə yazılır
+    const [login, password = ''] = fs.readFileSync(0, 'utf8').split(/\r?\n/);
+    if (!login.trim() || password.length < 6) throw new Error('Login boş ola bilməz, parol ən azı 6 simvol olmalıdır');
+    const { salt, hash } = hashPass(password);
+    const r = await q(`UPDATE staff SET login = $1, pass_hash = $2, pass_salt = $3, active = true
+                       WHERE id = (SELECT id FROM staff WHERE role = 'super' ORDER BY created_at LIMIT 1) RETURNING id`, [login.trim(), hash, salt]);
+    await q('DELETE FROM sessions WHERE staff_id = $1', [r[0].id]);
+    console.log('Super admin yeniləndi: ' + login.trim());
   } else if (arg === '--create-admin') {
     const password = crypto.randomBytes(9).toString('base64url'), { salt, hash } = hashPass(password);
     await q(`INSERT INTO staff (name, login, pass_hash, pass_salt, role) VALUES ('Super admin', 'admin', $1, $2, 'super')

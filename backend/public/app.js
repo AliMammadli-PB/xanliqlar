@@ -154,8 +154,8 @@ async function busy(el, fn) { el.disabled = true; try { await fn(); } finally { 
 views.login = () => {
   $('#app').innerHTML = `
     <form class="login" id="lf">
-      <div class="logo">${LOGO}</div>
-      <h2><b>Xanlıqlar</b></h2><p class="tl">Hesabınızla daxil olun</p>
+      <img src="logo.png" alt="Qazax Xanlıqlar" width="132" height="121" style="display:block;margin:0 auto 6px">
+      <p class="tl" style="margin-top:12px">Hesabınızla daxil olun</p>
       <label class="inp">${ic('at', 'sm')}<input id="login" placeholder="Login" autocomplete="username" autocapitalize="none" required></label>
       <label class="inp">${ic('lock', 'sm')}<input id="password" type="password" placeholder="Parol" autocomplete="current-password" required></label>
       <div class="err" id="err"></div>
