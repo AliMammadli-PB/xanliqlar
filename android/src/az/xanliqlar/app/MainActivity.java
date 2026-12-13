@@ -1,12 +1,18 @@
 package az.xanliqlar.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.view.WindowManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -20,6 +26,7 @@ import android.webkit.WebViewClient;
 public class MainActivity extends Activity {
     static final String HOME = "https://xanliqlar.az/app/";
     private WebView web;
+    private PermissionRequest pendingMedia;   // kamera/mikrofon sorğusu sistem icazəsini gözləyir
 
     @Override
     protected void onCreate(Bundle state) {
@@ -33,7 +40,24 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);   // giriş tokeni və offline növbə localStorage-dadır
         web.addJavascriptInterface(new Bridge(), "XanApp");
-        web.setWebChromeClient(new WebChromeClient());   // alert/confirm/prompt dialoqları
+        s.setMediaPlaybackRequiresUserGesture(false);   // gələn zəngin səsi toxunmadan oxunsun
+        web.setWebChromeClient(new WebChromeClient() {   // alert/confirm/prompt dialoqları + zəng üçün kamera/mikrofon
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                // Yalnız öz saytımıza və yalnız sistem icazəsi veriləndən sonra
+                if (!request.getOrigin().toString().startsWith("https://xanliqlar.az")) { request.deny(); return; }
+                java.util.List<String> need = new java.util.ArrayList<String>();
+                for (String r : request.getResources()) {
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) need.add(Manifest.permission.RECORD_AUDIO);
+                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) need.add(Manifest.permission.CAMERA);
+                }
+                java.util.List<String> ask = new java.util.ArrayList<String>();
+                for (String p : need) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) ask.add(p);
+                if (ask.isEmpty()) { request.grant(request.getResources()); return; }
+                pendingMedia = request;
+                requestPermissions(ask.toArray(new String[0]), 1);
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
@@ -63,6 +87,15 @@ public class MainActivity extends Activity {
         if (state == null) web.loadUrl(HOME); else web.restoreState(state);
     }
 
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        if (pendingMedia == null) return;
+        boolean ok = results.length > 0;
+        for (int r : results) ok &= r == PackageManager.PERMISSION_GRANTED;
+        if (ok) pendingMedia.grant(pendingMedia.getResources()); else pendingMedia.deny();
+        pendingMedia = null;
+    }
+
     private void openExternal(String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -85,6 +118,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public int versionCode() {
             try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Exception e) { return 0; }
+        }
+
+        /** Zəng səsi: 1 = dinamik, 0 = qulaqlıq (telefon kimi), -1 = zəng bitdi. */
+        @JavascriptInterface
+        public void speaker(final int mode) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    am.setMode(mode < 0 ? AudioManager.MODE_NORMAL : AudioManager.MODE_IN_COMMUNICATION);
+                    am.setSpeakerphoneOn(mode == 1);
+                    // zəng zamanı ekran sönməsin
+                    if (mode < 0) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    else getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
         }
 
         @JavascriptInterface

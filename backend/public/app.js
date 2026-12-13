@@ -106,7 +106,7 @@ function render() {
   });
 }
 function go(name, arg) { S.stack.push({ name, arg }); history.pushState({}, ''); render(); }
-function back() { if (S.stack.length) history.back(); }
+function back() { if (document.querySelector('.mapframe.full')) return (GV.map?.exitFull?.(), UV.map?.exitFull?.()); if (S.stack.length) history.back(); }
 function setTab(name) { S.tab = name; S.stack = []; render(); }
 addEventListener('popstate', () => { S.stack.pop(); if (S.token && S.boot) render(); });
 document.addEventListener('click', e => {
@@ -585,18 +585,47 @@ function unitState(u, now) {
 }
 const unitTitle = u => u.staff_name ? `${u.staff_name} · ${u.name}` : u.name;
 const unitPopup = (u, st) => `<b>${esc(unitTitle(u))}</b><br><span style="color:${st.color};font-weight:700">${esc(st.text)}</span><br>${esc(u.address || 'ünvan tapılmadı')}<br><small style="color:#5e6f67">Son siqnal: ${tlabel(u.time * 1000)}</small><br><a data-act="unit" data-arg="${esc(u.id)}" style="font-weight:700;cursor:pointer">Günlük yol və ətraflı →</a>`;
-// Xəritə: əsas qat Wialon-un öz xəritəsi (Gurtam Maps, {z} = 17 − zoom), ehtiyat OpenStreetMap
-function mkMap(id, tiles) {
-  const map = L.map(id, { scrollWheelZoom: false, zoomControl: false }).setView([40.4093, 49.8671], 11);
+// Xəritə: əsas qat Wialon-un öz xəritəsi (Gurtam Maps, {z} = 17 − zoom), ehtiyat OpenStreetMap.
+// buttons: [[ikon, başlıq, fn]] — sağ aşağıda əlavə düymələr; tam ekran həmişə var.
+function mkMap(id, tiles, buttons = []) {
+  const el = $('#' + id), map = L.map(id, { scrollWheelZoom: false, zoomControl: false }).setView([40.4093, 49.8671], 11);
   const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
   map.gurtam = tiles ? L.tileLayer(tiles, { maxZoom: 17, minZoom: 4, zoomReverse: true, attribution: 'Gurtam Maps · Wialon' }) : null;
   L.control.zoom({ position: 'bottomleft' }).addTo(map);
+  L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
   (map.gurtam || osm).addTo(map);
   if (map.gurtam) L.control.layers({ 'Wialon xəritəsi': map.gurtam, 'OpenStreetMap': osm }, null, { position: 'topright' }).addTo(map);
+  const full = () => { // CSS ilə tam ekran — WebView-da da işləyir
+    const on = el.classList.toggle('full');
+    map.scrollWheelZoom[on ? 'enable' : 'disable']();
+    setTimeout(() => map.invalidateSize(), 60);
+  };
+  map.exitFull = () => el.classList.contains('full') && (full(), true);
+  const bar = L.control({ position: 'topleft' });
+  bar.onAdd = () => {
+    const d = L.DomUtil.create('div', 'leaflet-bar mapbtns');
+    for (const [icon, title, fn] of [['expand', 'Tam ekran', full], ...buttons]) {
+      const b = L.DomUtil.create('a', '', d);
+      b.innerHTML = ic(icon, 'sm'); b.title = title; b.href = '#'; b.setAttribute('role', 'button'); b.setAttribute('aria-label', title);
+      L.DomEvent.on(b, 'click', e => { L.DomEvent.stop(e); fn(b); });
+    }
+    L.DomEvent.disableClickPropagation(d);
+    return d;
+  };
+  bar.addTo(map);
   return map;
 }
 const carIcon = (u, st, label) => L.divIcon({ className: '', iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14],
   html: `<svg class="ucar" viewBox="0 0 24 24" style="transform:rotate(${u.course || 0}deg)"><rect x="7" y="2" width="10" height="20" rx="3.2" fill="#e5322d" stroke="#fff" stroke-width="1.4"/><rect x="8.6" y="5.2" width="6.8" height="4" rx="1" fill="#fff" opacity=".9"/><rect x="8.6" y="15.6" width="6.8" height="2.6" rx=".8" fill="#fff" opacity=".7"/></svg>${label ? `<div class="ulabel"><i style="background:${st.color}"></i>${esc(label)}</div>` : ''}` });
+// Maşına yaxınlaş, pəncərəsini aç və izləməyə başla
+function focusUnit(id) {
+  const u = GV.units.find(x => x.id === id), mk = GV.markers[id];
+  if (!u || !mk) return toast('Bu maşının yer məlumatı yoxdur');
+  GV.sel = id;
+  GV.map.setView([u.lat, u.lon], Math.max(GV.map.getZoom(), 16), { animate: true });
+  mk.openPopup();
+}
+const fitUnits = () => { const pts = GV.units.filter(u => u.lat != null).map(u => [u.lat, u.lon]); GV.sel = null; GV.map.closePopup(); if (pts.length) GV.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 }); };
 function drawUnits(r) {
   GV.units = r.units;
   const pts = [];
@@ -606,13 +635,15 @@ function drawUnits(r) {
     pts.push(ll);
     const icon = carIcon(u, st, u.staff_name || u.name);
     const mk = GV.markers[u.id] ??= L.marker(ll, { icon }).addTo(GV.map);
-    mk.setLatLng(ll).setIcon(icon).bindPopup(unitPopup(u, st), { maxWidth: 230, autoPanPaddingTopLeft: [8, 8], autoPanPaddingBottomRight: [60, 8] });
+    if (!mk._xan) { mk._xan = true; mk.on('click', () => focusUnit(u.id)); mk.on('popupclose', () => { if (GV.sel === u.id) GV.sel = null; }); }
+    mk.setLatLng(ll).setIcon(icon).bindPopup(unitPopup(u, st), { maxWidth: 230, autoPan: false });
+    if (GV.sel === u.id && GV.follow) GV.map.panTo(ll); // seçilmiş maşın izlənir
   }
   if (!GV.fitted && pts.length) { GV.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 }); GV.fitted = true; }
   $('#gcount').textContent = `${r.units.length} maşın · Wialon`;
   $('#glist').innerHTML = r.units.map(u => { const st = unitState(u, r.now);
     return lrow(ic('truck', 'sm'), unitTitle(u), [u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'), u.ignition != null ? (u.ignition ? 'mühərrik işləyir' : 'mühərrik sönülü') : '', u.voltage != null ? u.voltage + ' V' : ''].filter(Boolean).join(' · '),
-      `<span class="badge" style="background:color-mix(in srgb, ${st.color} 14%, #fff);color:${st.color}">${esc(st.text)}</span>`, 'unit', u.id,
+      `<span class="badge" style="background:color-mix(in srgb, ${st.color} 14%, #fff);color:${st.color}">${esc(st.text)}</span><button class="iconbtn" data-act="unit" data-arg="${esc(u.id)}" aria-label="Ətraflı">${chev}</button>`, 'focus', u.id,
       `background:${st.color};color:#fff`); }).join('') || '<div class="empty">Maşın tapılmadı</div>';
 }
 views.gps = async () => {
@@ -624,12 +655,16 @@ views.gps = async () => {
     title: 'Canlı xəritə',
     body: `<div id="gmap" class="mapframe"></div>
       <div class="sec"><h2>Maşınlar</h2><a id="gcount"></a></div><div class="card" id="glist"></div>
-      <div style="font-size:11.5px;color:var(--faint);margin:10px 4px">Hər 15 saniyədən bir yenilənir. Maşına toxunun — günlük yolu, dayanacaqları və göstəriciləri açılır.</div>`,
-    a: { unit: id => go('unit', id) },
+      <div style="font-size:11.5px;color:var(--faint);margin:10px 4px">Hər 15 saniyədən bir yenilənir. Maşına toxunun — xəritə ona yaxınlaşır və izləyir; oxa toxunun — günlük yol və göstəricilər. Xəritəyə iki dəfə toxunmaq yaxınlaşdırır.</div>`,
+    a: { unit: id => go('unit', id), focus: id => { focusUnit(id); if (!$('#gmap').classList.contains('full')) $('#gmap').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } },
   });
   GV.map?.remove();
-  GV.map = mkMap('gmap', r.tiles); GV.gurtam = GV.map.gurtam;
-  GV.markers = {}; GV.fitted = false;
+  GV.follow = true;
+  GV.map = mkMap('gmap', r.tiles, [
+    ['map', 'Bütün maşınları göstər', fitUnits],
+    ['pin', 'Seçilmiş maşını izlə (açıq/bağlı)', b => { GV.follow = !GV.follow; b.classList.toggle('off', !GV.follow); toast(GV.follow ? 'İzləmə açıqdır — seçilmiş maşın mərkəzdə saxlanır' : 'İzləmə bağlıdır'); }],
+  ]); GV.gurtam = GV.map.gurtam;
+  GV.markers = {}; GV.fitted = false; GV.sel = null;
   drawUnits(r);
   // Yalnız markerlər və siyahı yenilənir — səhifə və xəritə yenidən çəkilmir
   timer = setInterval(async () => {
@@ -664,6 +699,7 @@ views.unit = async id => {
       </div>
       <div class="sec"><h2>Günlük yol</h2><input type="date" id="udate" value="${UV.date}" max="${today()}" class="dateinp"></div>
       <div id="umap" class="mapframe"></div>
+      ${d.track.length > 1 ? `<div class="card play"><button class="iconbtn" id="pbtn" aria-label="Oynat">${ic('play', 'sm')}</button><input type="range" id="pos" min="0" max="${d.track.length - 1}" value="${d.track.length - 1}" aria-label="Günün vaxtı"><b class="num" id="pinfo"></b></div>` : ''}
       <div class="statg" style="margin-top:12px">
         ${stat('truck', 'Gedilən yol', d.km + ' km', 'accent')}
         ${stat('clock', 'Hərəkətdə', dur(d.moveSec))}
@@ -689,15 +725,34 @@ views.unit = async id => {
     a: { stop: i => { const x = d.stops[i]; UV.map.setView([x.lat, x.lon], 16); UV.stops[i].openPopup(); $('#umap').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } },
   });
   $('#udate').onchange = e => { if (e.target.value) { UV.date = e.target.value; render(); } };
-  UV.map?.remove();
-  UV.map = mkMap('umap', r.tiles);
+  UV.map?.remove(); UV.play = null;
+  UV.map = mkMap('umap', r.tiles, [['map', 'Bütün yolu göstər', () => UV.fit()]]);
   const green = getComputedStyle(document.documentElement).getPropertyValue('--green').trim() || '#0f7a45';
-  if (d.track.length > 1) L.polyline(d.track, { color: green, weight: 4, opacity: .85 }).addTo(UV.map);
+  const ll = p => [p[0], p[1]]; // iz nöqtəsi [enlik, uzunluq, vaxt, sürət] — Leaflet yalnız ilk ikisini qəbul edir
+  if (d.track.length > 1) L.polyline(d.track.map(ll), { color: green, weight: 4, opacity: .85 }).addTo(UV.map);
   UV.stops = d.stops.map((x, i) => L.marker([x.lat, x.lon], { icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -10], html: `<div class="smark">${i + 1}</div>` }) })
     .addTo(UV.map).bindPopup(`<b>Dayanacaq ${i + 1}</b><br>${hm(x.from)} – ${hm(x.to)} · ${dur(x.to - x.from)}<br>${esc(x.address || '')}`));
   if (u.lat != null && isToday) L.marker([u.lat, u.lon], { zIndexOffset: 500, icon: carIcon(u, st, u.name) }).addTo(UV.map);
+  // Yolun oynadılması: sürgü günün istənilən anındakı yeri və sürəti göstərir
+  if (d.track.length > 1) {
+    const ghost = L.marker(ll(d.track[d.track.length - 1]), { zIndexOffset: 400, icon: carIcon({ course: 0 }, st, '') }).addTo(UV.map), pos = $('#pos');
+    const bearing = (a, b) => (Math.atan2((b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180), b[0] - a[0]) * 180 / Math.PI + 360) % 360;
+    const show = () => { const i = +pos.value, p = d.track[i], q = d.track[Math.max(i - 1, 0)];
+      ghost.setLatLng(ll(p)).setIcon(carIcon({ course: i ? bearing(q, p) : 0 }, st, ''));
+      $('#pinfo').textContent = `${hm(p[2])} · ${p[3]} km/s`;
+      if (UV.play && !UV.map.getBounds().contains(ll(p))) UV.map.panTo(ll(p)); };
+    pos.oninput = show; show();
+    $('#pbtn').onclick = () => {
+      if (UV.play) { clearInterval(UV.play); UV.play = null; } else {
+        if (+pos.value >= d.track.length - 1) pos.value = 0;
+        UV.play = timer = setInterval(() => { if (!$('#pos') || +pos.value >= d.track.length - 1) { clearInterval(UV.play); UV.play = null; $('#pbtn') && ($('#pbtn').innerHTML = ic('play', 'sm')); return; } pos.value = +pos.value + 1; show(); }, 120);
+      }
+      $('#pbtn').innerHTML = ic(UV.play ? 'pause' : 'play', 'sm');
+    };
+  }
   const pts = d.track.length ? d.track : u.lat != null ? [[u.lat, u.lon]] : [];
-  if (pts.length) UV.map.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
+  UV.fit = () => pts.length && UV.map.fitBounds(pts.map(p => [p[0], p[1]]), { padding: [30, 30], maxZoom: 16 });
+  UV.fit();
 };
 
 // ── daha çox, idarəetmə ─────────────────────────────────────────────────────
@@ -706,6 +761,7 @@ views.more = () => {
   if (p.debts) items.push(['debts', 'alert', 'Borclar', 'Borclu müştərilər və məbləğlər']);
   if (p.calls) items.push(['calls', 'phone', 'Zəng mərkəzi', 'Passiv müştərilərə zəng']);
   if (p.gps) items.push(['gps', 'map', 'Canlı xəritə', 'Maşınların yeri (Wialon)']);
+  items.push(['talk', 'video', 'Daxili zəng', 'İşçilərlə səsli və görüntülü zəng']);
   items.push(['cash', 'wallet', 'Kassa', 'Cibdə olan pul, xərclər']);
   if (p.reports) items.push(['reports', 'chart', 'Hesabatlar', 'Satış, sürücü və zona üzrə']);
   if (p.admin) items.push(['staff', 'shield', 'İşçilər', 'Sürücü və satıcı hesabları, icazələr'], ['zones', 'pin', 'Zonalar', 'Rayonlar və ərazilər'], ['products', 'drop', 'Məhsullar', 'Məhsul və qiymətlər']);
@@ -836,10 +892,160 @@ views.settings = async () => {
   });
 };
 
+// ── daxili zəng: işçilər arası səsli və görüntülü (WebRTC) ──────────────────
+// Səs/görüntü cihazlar arasında birbaşa gedir; server yalnız siqnalları ötürür (rtc/poll, rtc/signal).
+// ponytail: yalnız STUN — iki tərəf də sərt mobil NAT arxasındadırsa bağlantı qurulmaya bilər; onda serverə TURN (coturn) əlavə olunmalıdır.
+const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+const RTC = { call: null, pc: null, local: null, remote: null, pending: [], looping: false };
+const shellSpeaker = n => { try { window.XanApp?.speaker?.(n); } catch { /* köhnə qabıq */ } }; // 1 dinamik, 0 qulaqlıq, -1 zəng bitdi
+const sig = (type, data) => http('POST', 'rtc/signal', { to: RTC.call.peer, call: RTC.call.id, type, data }).catch(() => ({}));
+async function rtcLoop() {
+  if (RTC.looping) return;
+  RTC.looping = true;
+  while (S.token) {
+    try { for (const e of (await http('GET', 'rtc/poll')).events) await rtcEvent(e).catch(err => console.warn('rtc', err)); }
+    catch { await new Promise(r => setTimeout(r, 5000)); }
+  }
+  RTC.looping = false;
+}
+function ring(on, incoming) {
+  clearInterval(RTC.ringT); RTC.ringT = null; navigator.vibrate?.(0);
+  if (!on) return;
+  const beep = () => { try {
+    const ctx = RTC.ac ??= new AudioContext(), o = ctx.createOscillator(), g = ctx.createGain();
+    ctx.resume(); o.frequency.value = incoming ? 880 : 440; g.gain.value = .15; o.connect(g).connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + (incoming ? .35 : .9));
+  } catch { /* səs yoxdur */ } if (incoming) navigator.vibrate?.([300, 150, 300]); };
+  beep(); RTC.ringT = setInterval(beep, incoming ? 1300 : 3000);
+}
+const mediaErr = e => { const sh = shell();
+  if (sh && sh.code < 5) return 'Zəng üçün tətbiqi yeniləyin: Ayarlar → İndi yenilə';
+  return e.name === 'NotAllowedError' ? 'Mikrofon/kamera icazəsi verilməyib — telefonun ayarlarından icazə verin' : 'Mikrofon və ya kamera açılmadı'; };
+async function media(video) {
+  RTC.local = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? { facingMode: RTC.facing = 'user', width: { ideal: 640 } } : false });
+  RTC.spk = video; shellSpeaker(video ? 1 : 0);
+}
+function mkPc() {
+  const pc = RTC.pc = new RTCPeerConnection({ iceServers: ICE });
+  RTC.local.getTracks().forEach(t => pc.addTrack(t, RTC.local));
+  pc.ontrack = e => { RTC.remote = e.streams[0]; if ($('#rv')) $('#rv').srcObject = RTC.remote; };
+  pc.onicecandidate = e => e.candidate && sig('ice', e.candidate);
+  pc.onconnectionstatechange = () => {
+    if (!RTC.call || RTC.pc !== pc) return;
+    if (pc.connectionState === 'connected' && RTC.call.state !== 'active') { RTC.call.state = 'active'; RTC.call.t0 = Date.now(); callUI(); }
+    if (pc.connectionState === 'failed') { sig('end'); callClose('Bağlantı qurulmadı — şəbəkə birbaşa əlaqəyə imkan vermir'); }
+  };
+}
+const drainIce = async () => { for (const c of RTC.pending.splice(0)) await RTC.pc.addIceCandidate(c).catch(() => {}); };
+async function callStart(peer, name, video) {
+  if (RTC.call) return toast('Artıq zəngdəsiniz');
+  RTC.call = { id: crypto.randomUUID(), peer, name, video, out: true, state: 'calling' };
+  callUI();
+  try { await media(video); } catch (e) { return callClose(mediaErr(e)); }
+  callUI();
+  const r = await sig('invite', { video });
+  if (!RTC.call) return;
+  if (r.online === false) return callClose(`${name} hazırda tətbiqdə deyil — ona buraxılmış zəng kimi görünəcək`);
+  ring(true, false);
+  RTC.noAns = setTimeout(() => { sig('end'); callClose('Cavab verilmədi'); }, 40000);
+}
+async function rtcEvent(e) {
+  const c = RTC.call;
+  if (e.type === 'invite') {
+    if (c) return http('POST', 'rtc/signal', { to: e.from, call: e.call, type: 'busy' }).catch(() => {});
+    RTC.call = { id: e.call, peer: e.from, name: e.name, video: !!e.data?.video, out: false, state: 'ringing' };
+    ring(true, true); callUI(); sig('ringing');
+    RTC.noAns = setTimeout(() => callClose('Buraxılmış zəng: ' + e.name), 45000);
+    return;
+  }
+  if (!c || e.call !== c.id) return;
+  if (e.type === 'ringing') { if ($('#cstate')) $('#cstate').textContent = 'Zəng çalır…'; }
+  else if (e.type === 'accept') {
+    clearTimeout(RTC.noAns); ring(false); c.state = 'connecting'; callUI(); mkPc();
+    const offer = await RTC.pc.createOffer(); await RTC.pc.setLocalDescription(offer); sig('offer', offer);
+  } else if (e.type === 'offer' && RTC.pc) {
+    await RTC.pc.setRemoteDescription(e.data); await drainIce();
+    const answer = await RTC.pc.createAnswer(); await RTC.pc.setLocalDescription(answer); sig('answer', answer);
+  } else if (e.type === 'answer' && RTC.pc) { await RTC.pc.setRemoteDescription(e.data); await drainIce(); }
+  else if (e.type === 'ice') { if (RTC.pc?.remoteDescription) await RTC.pc.addIceCandidate(e.data).catch(() => {}); else RTC.pending.push(e.data); }
+  else if (e.type === 'decline') callClose('Zəng rədd edildi');
+  else if (e.type === 'busy') callClose(c.name + ' başqa zəngdədir');
+  else if (e.type === 'end') callClose(c.state === 'ringing' ? 'Buraxılmış zəng: ' + c.name : 'Zəng bitdi');
+}
+function callClose(msg) {
+  clearTimeout(RTC.noAns); clearInterval(RTC.tick); ring(false);
+  RTC.local?.getTracks().forEach(t => t.stop()); RTC.pc?.close(); shellSpeaker(-1);
+  Object.assign(RTC, { call: null, pc: null, local: null, remote: null, pending: [] });
+  callUI();
+  if (msg) toast(msg);
+  if ((S.stack[S.stack.length - 1] || {}).name === 'talk') render();
+}
+const callActs = {
+  accept: async () => {
+    const c = RTC.call; clearTimeout(RTC.noAns); ring(false); c.state = 'connecting'; callUI();
+    try { await media(c.video); } catch (e) { sig('decline'); return callClose(mediaErr(e)); }
+    mkPc(); callUI(); sig('accept');
+  },
+  decline: () => { sig('decline'); callClose(); },
+  hang: () => { sig('end'); callClose('Zəng bitdi'); },
+  mute: () => { const t = RTC.local?.getAudioTracks()[0]; if (t) { t.enabled = !t.enabled; callUI(); } },
+  cam: () => { const t = RTC.local?.getVideoTracks()[0]; if (t) { t.enabled = !t.enabled; callUI(); } },
+  speaker: () => { RTC.spk = !RTC.spk; shellSpeaker(RTC.spk ? 1 : 0); callUI(); },
+  flip: async () => { // ön/arxa kamera
+    try {
+      const ns = await navigator.mediaDevices.getUserMedia({ video: { facingMode: RTC.facing = RTC.facing === 'user' ? 'environment' : 'user', width: { ideal: 640 } } });
+      const nt = ns.getVideoTracks()[0], old = RTC.local.getVideoTracks()[0];
+      await RTC.pc?.getSenders().find(x => x.track?.kind === 'video')?.replaceTrack(nt);
+      RTC.local.removeTrack(old); old.stop(); RTC.local.addTrack(nt); callUI();
+    } catch { toast('Kamera dəyişdirilmədi'); }
+  },
+};
+function callUI() {
+  let el = $('#call'); const c = RTC.call;
+  clearInterval(RTC.tick);
+  if (!c) return el?.remove();
+  if (!el) {
+    el = document.createElement('div'); el.id = 'call'; document.body.append(el);
+    el.addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) Promise.resolve(callActs[b.dataset.c]()).catch(err => toast(err.message)); });
+  }
+  const label = { calling: 'Zəng edilir…', ringing: c.video ? 'Görüntülü zəng gəlir' : 'Səsli zəng gəlir', connecting: 'Qoşulur…', active: '00:00' }[c.state];
+  const micOn = RTC.local?.getAudioTracks()[0]?.enabled !== false, camOn = RTC.local?.getVideoTracks()[0]?.enabled !== false;
+  const btn = (act, icon, text, cls = '') => `<button data-c="${act}" class="${cls}" aria-label="${text}">${ic(icon)}<small>${text}</small></button>`;
+  el.className = (c.video ? 'video ' : '') + c.state;
+  el.innerHTML = `<video id="rv" autoplay playsinline></video><video id="lv" autoplay playsinline muted></video>
+    <div class="cinfo"><div class="cav">${esc(initials(c.name))}</div><b>${esc(c.name)}</b><span id="cstate">${label}</span></div>
+    <div class="cbtns">${c.state === 'ringing'
+      ? btn('decline', 'hangup', 'Rədd et', 'red') + btn('accept', c.video ? 'video' : 'phone', 'Cavab ver', 'green')
+      : btn('mute', 'mic', micOn ? 'Mikrofon' : 'Səssiz', micOn ? '' : 'off')
+        + (window.XanApp?.speaker ? btn('speaker', 'speaker', 'Dinamik', RTC.spk ? 'on' : '') : '')
+        + (c.video ? btn('cam', 'video', camOn ? 'Kamera' : 'Kamera bağlı', camOn ? '' : 'off') + btn('flip', 'rotate', 'Çevir') : '')
+        + btn('hang', 'hangup', 'Bitir', 'red')}</div>`;
+  $('#rv').srcObject = RTC.remote; $('#lv').srcObject = c.video ? RTC.local : null;
+  if (c.state === 'active') RTC.tick = setInterval(() => { const n = Math.floor((Date.now() - c.t0) / 1000); if ($('#cstate')) $('#cstate').textContent = `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; }, 1000);
+}
+views.talk = async () => {
+  loading('Daxili zəng');
+  const r = await get('rtc/peers'), name = id => (r.peers.find(p => p.id === id) || r.history.find(h => h.peer_id === id) || {}).name || (r.history.find(h => h.peer_id === id) || {}).peer_name;
+  const status = h => h.status === 'answered' ? `danışıq ${Math.floor(h.seconds / 60)}:${String(h.seconds % 60).padStart(2, '0')}` : h.status === 'declined' ? 'rədd edildi' : h.status === 'busy' ? 'məşğul idi' : h.outgoing ? 'cavab verilmədi' : 'buraxılmış';
+  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${ic(icon, 'sm')}</button>`;
+  page({
+    title: 'Daxili zəng',
+    body: `<div class="sec"><h2>İşçilər</h2><a>${r.peers.filter(p => p.online).length} nəfər tətbiqdədir</a></div>
+      <div class="card">${r.peers.map(p => lrow(esc(initials(p.name)), p.name, `${ROLE[p.role]} · ${p.online ? 'tətbiqdədir' : 'tətbiqdə deyil'}`,
+        cbtn('audio', 'phone', p.id, 'Səsli zəng') + cbtn('video', 'video', p.id, 'Görüntülü zəng') + (p.phone ? `<a class="iconbtn cbtn" href="tel:${esc(p.phone)}" aria-label="Telefonla zəng">${ic('callout', 'sm')}</a>` : ''),
+        '', '', p.online ? 'background:var(--green);color:#fff' : '')).join('') || '<div class="empty">Başqa işçi yoxdur — "İşçilər" bölməsindən əlavə edin</div>'}</div>
+      <div class="sec"><h2>Son zənglər</h2></div>
+      <div class="card">${r.history.map(h => lrow(ic(h.video ? 'video' : 'phone', 'sm'), h.peer_name, `${h.outgoing ? 'Gedən' : 'Gələn'} · ${status(h)} · ${tlabel(h.created_at)}`, chev,
+        h.video ? 'video' : 'audio', h.peer_id, h.status === 'missed' && !h.outgoing ? 'background:var(--red-wash);color:var(--red)' : '')).join('') || '<div class="empty">Hələ zəng olmayıb</div>'}</div>
+      <div style="font-size:11.5px;color:var(--faint);margin:10px 4px">Zəng internet üzərindən gedir və pulsuzdur. Qarşı tərəfin tətbiqi açıq olmalıdır — bağlıdırsa, zəng ona buraxılmış kimi görünür.</div>`,
+    a: { audio: id => callStart(id, name(id), false), video: id => callStart(id, name(id), true) },
+  });
+};
+
 // ── başlanğıc ───────────────────────────────────────────────────────────────
 async function start() {
   try { S.boot = await get('bootstrap', true); } catch (e) { if (!S.token) return; if (!S.boot) { toast(e.message); return views.login(); } }
-  flush();
+  flush(); rtcLoop();
   setTab(tabs()[0][0]);
   const rel = S.boot.release, sh = shell();
   if (rel && sh && rel.versionCode > sh.code) { toast(`Yeni versiya var: v${rel.version}`); if (rel.mandatory) go('settings'); }

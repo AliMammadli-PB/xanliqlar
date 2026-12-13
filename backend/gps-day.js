@@ -46,7 +46,7 @@ function analyzeDay(msgs, { minStay = 300, minSpeed = 1, ignParam = null } = {})
   out.km = +out.km.toFixed(1);
   for (const s of out.stops) { delete s.i; delete s.j; }
   const step = Math.ceil(pts.length / 800); // ponytail: iz ən çox 800 nöqtə, daha hamar lazım olsa RDP sadələşdirməsi
-  out.track = pts.filter((_, i) => i % step === 0 || i === pts.length - 1).map(p => [+p.pos.y.toFixed(5), +p.pos.x.toFixed(5)]);
+  out.track = pts.filter((_, i) => i % step === 0 || i === pts.length - 1).map(p => [+p.pos.y.toFixed(5), +p.pos.x.toFixed(5), p.t, p.pos.s]); // [enlik, uzunluq, vaxt, sürət]
   return out;
 }
 module.exports = { analyzeDay, sensorValue };

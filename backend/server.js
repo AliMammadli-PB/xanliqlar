@@ -477,6 +477,49 @@ on('GET', '/api/gps/day', 'gps', async ({ u, qs }) => {
   return { unit, date, day: await gpsDay(unit, date), tiles: gpsTiles(), now: Math.floor(Date.now() / 1000) };
 });
 
+// ── Daxili zəng: WebRTC siqnallaşması ───────────────────────────────────────
+// Səs və görüntü telefonlar arasında birbaşa gedir; server yalnız "zəng gəlir / qəbul / bitdi" siqnallarını ötürür.
+// ponytail: növbələr yaddaşdadır və bir proses üçündür; server yenidən başlayanda davam edən zəngin siqnalı itir.
+const rtc = new Map(); // staff id → { queue, wake, seen }
+const rtcPeer = id => rtc.get(id) || rtc.set(id, { queue: [], wake: null, seen: 0 }).get(id);
+const rtcOnline = id => Date.now() - (rtc.get(id)?.seen || 0) < 40000;
+const RTC_TYPES = ['invite', 'ringing', 'accept', 'decline', 'busy', 'offer', 'answer', 'ice', 'end'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Uzun sorğu: hadisə gələnədək (ən çox 25 san) gözləyir; eyni zamanda "onlayn" nişanıdır
+on('GET', '/api/rtc/poll', 'auth', async ({ u }) => {
+  const p = rtcPeer(u.id);
+  p.wake?.(); // eyni istifadəçinin əvvəlki gözləyən sorğusu buraxılır
+  p.seen = Date.now();
+  if (!p.queue.length) await new Promise(r => { p.wake = r; setTimeout(r, 25000); });
+  p.wake = null; p.seen = Date.now();
+  return { events: p.queue.splice(0).filter(e => Date.now() - e.at < 60000) };
+});
+on('POST', '/api/rtc/signal', 'auth', async ({ u, body }) => {
+  const { to, type, call, data } = body;
+  if (!RTC_TYPES.includes(type) || !UUID.test(call || '') || !UUID.test(to || '') || to === u.id) bad('Siqnal səhvdir');
+  if (JSON.stringify(data ?? null).length > 20000) bad('Siqnal çox böyükdür');
+  if (!await q1('SELECT 1 FROM staff WHERE id = $1 AND active', [to])) throw new HttpError(404, 'İşçi tapılmadı');
+  if (type === 'invite') await q(`INSERT INTO staff_calls (id, from_id, to_id, video) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, [call, u.id, to, !!data?.video]);
+  // Tarixçə yalnız zəngin iştirakçıları tərəfindən yenilənir
+  const mine = `id = $1 AND $2 IN (from_id, to_id)`;
+  if (type === 'accept') await q(`UPDATE staff_calls SET status = 'answered', answered_at = now() WHERE ${mine} AND answered_at IS NULL`, [call, u.id]);
+  if (type === 'decline' || type === 'busy') await q(`UPDATE staff_calls SET status = $3, ended_at = now() WHERE ${mine} AND answered_at IS NULL`, [call, u.id, type === 'busy' ? 'busy' : 'declined']);
+  if (type === 'end') await q(`UPDATE staff_calls SET ended_at = now() WHERE ${mine} AND ended_at IS NULL`, [call, u.id]);
+  const p = rtcPeer(to), online = rtcOnline(to);
+  if (online || type !== 'invite') { p.queue.push({ from: u.id, name: u.name, type, call, data, at: Date.now() }); p.wake?.(); }
+  if (p.queue.length > 300) p.queue.splice(0, 100);
+  return { online };
+});
+on('GET', '/api/rtc/peers', 'auth', async ({ u }) => ({
+  peers: (await q(`SELECT id, name, role, phone FROM staff WHERE active AND id <> $1 ORDER BY name`, [u.id])).map(s => ({ ...s, online: rtcOnline(s.id) })),
+  history: await q(`SELECT c.id, c.video, c.status, c.created_at, c.from_id = $1 AS outgoing,
+                           CASE WHEN c.from_id = $1 THEN c.to_id ELSE c.from_id END AS peer_id, s.name AS peer_name,
+                           COALESCE(extract(epoch FROM c.ended_at - c.answered_at), 0)::int AS seconds
+                    FROM staff_calls c JOIN staff s ON s.id = CASE WHEN c.from_id = $1 THEN c.to_id ELSE c.from_id END
+                    WHERE $1 IN (c.from_id, c.to_id) ORDER BY c.created_at DESC LIMIT 40`, [u.id]),
+}));
+
 // İdarəetmə (yalnız super admin)
 on('GET', '/api/staff', 'admin', () =>
   q('SELECT id, name, login, role, permissions, phone, zone_id, wialon_unit_id, active FROM staff ORDER BY active DESC, role, name'));

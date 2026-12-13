@@ -236,3 +236,26 @@ button,[data-act]{cursor:pointer}
 .kv{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid var(--line);font-size:13.5px}
 .kv:last-child{border-bottom:0}.kv span{color:var(--muted)}.kv b{font-weight:700;text-align:right}
 .dateinp{font:600 13px inherit;color:var(--green-ink);background:var(--green-wash);border:1px solid var(--green-line);border-radius:10px;padding:6px 9px}
+/* xəritə: tam ekran, düymələr, oynatma */
+.mapframe.full{position:fixed;inset:0;height:100%!important;z-index:900;border-radius:0;margin:0}
+.mapbtns a{display:flex!important;align-items:center;justify-content:center;width:34px!important;height:34px!important;color:var(--ink)}
+.mapbtns a.off{color:var(--faint);background:#f1f1f1}
+.play{display:flex;align-items:center;gap:10px;padding:8px 12px;margin-top:10px}
+.play input{flex:1;accent-color:var(--green);min-width:0}.play b{font-size:12.5px;white-space:nowrap;min-width:104px;text-align:right}
+.lrow .iconbtn{margin-left:4px}
+/* daxili zəng */
+#call{position:fixed;inset:0;z-index:2000;background:#10241c;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:calc(env(safe-area-inset-top) + 56px) 20px calc(env(safe-area-inset-bottom) + 36px)}
+#call video{display:none}
+#call.video #rv{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+#call.video #lv{display:block;position:absolute;right:14px;top:calc(env(safe-area-inset-top) + 14px);width:96px;height:132px;object-fit:cover;border-radius:14px;border:2px solid rgba(255,255,255,.7);background:#000;transform:scaleX(-1);z-index:1}
+#call .cinfo{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;text-shadow:0 1px 6px rgba(0,0,0,.6)}
+#call .cinfo b{font-size:23px;font-weight:800;letter-spacing:-.02em}#call .cinfo span{font-size:14px;opacity:.85;font-variant-numeric:tabular-nums}
+#call .cav{width:92px;height:92px;border-radius:50%;background:var(--green);display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:800;margin-bottom:6px}
+#call.video.active .cav{display:none}
+#call .cbtns{position:relative;z-index:1;display:flex;gap:16px;justify-content:center;flex-wrap:wrap}
+#call .cbtns button{width:64px;border:0;background:none;color:#fff;font:inherit;display:flex;flex-direction:column;align-items:center;gap:7px;cursor:pointer}
+#call .cbtns button .i{width:58px;height:58px;padding:16px;border-radius:50%;background:rgba(255,255,255,.18);backdrop-filter:blur(6px)}
+#call .cbtns button small{font-size:11px;opacity:.9;white-space:nowrap}
+#call .cbtns .red .i{background:var(--red)}#call .cbtns .green .i{background:var(--green)}
+#call .cbtns .off .i{background:#fff;color:#10241c}#call .cbtns .on .i{background:#fff;color:var(--green-ink)}
+.cbtn{color:var(--green);margin-left:2px}

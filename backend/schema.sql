@@ -129,6 +129,20 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 CREATE INDEX IF NOT EXISTS calls_customer ON calls (customer_id, created_at);
 
+-- Daxili zənglər (işçilər arası səsli/görüntülü, WebRTC) — yalnız tarixçə; səs/görüntü serverdən keçmir və saxlanmır
+CREATE TABLE IF NOT EXISTS staff_calls (
+  id          uuid PRIMARY KEY,
+  from_id     uuid NOT NULL REFERENCES staff(id),
+  to_id       uuid NOT NULL REFERENCES staff(id),
+  video       boolean NOT NULL DEFAULT false,
+  status      text NOT NULL DEFAULT 'missed' CHECK (status IN ('missed', 'answered', 'declined', 'busy')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  answered_at timestamptz,
+  ended_at    timestamptz
+);
+CREATE INDEX IF NOT EXISTS staff_calls_from ON staff_calls (from_id, created_at);
+CREATE INDEX IF NOT EXISTS staff_calls_to ON staff_calls (to_id, created_at);
+
 -- Borc = açılış borcu + tamamlanmış sifarişlər − ödənişlər
 CREATE OR REPLACE VIEW customer_balance AS
 SELECT c.id AS customer_id,
