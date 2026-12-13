@@ -84,29 +84,52 @@ const ORDER_SELECT = `
   JOIN customer_balance b ON b.customer_id = c.id LEFT JOIN staff s ON s.id = o.driver_id`;
 
 // ── Wialon GPS ──────────────────────────────────────────────────────────────
-const wl = { sid: null, at: 0, data: null };
+const wl = { sid: null, gisSid: null, uid: null, at: 0, data: null };
+const addrCache = new Map();   // "lat,lon" (4 onluq ≈ 10 m) → ünvan
+const stopped = new Map();     // unit id → { lat, lon, since }; ponytail: yaddaşdadır, server yenidən başlayanda sıfırlanır
 async function wialon(svc, params, sid) {
   const body = new URLSearchParams({ svc, params: JSON.stringify(params) });
   if (sid) body.set('sid', sid);
   const r = await fetch(`${WIALON_URL}/wialon/ajax.html`, { method: 'POST', body, signal: AbortSignal.timeout(8000) });
   return r.json();
 }
+const WIALON_HOST = new URL(WIALON_URL).host;
+// Koordinat → ünvan (Wialon/Gurtam geokoderi). Alınmasa ünvansız davam edir.
+async function addAddresses(units) {
+  const key = u => `${u.lat.toFixed(4)},${u.lon.toFixed(4)}`;
+  const missing = units.filter(u => u.lat != null && !addrCache.has(key(u)));
+  if (missing.length) try {
+    if (addrCache.size > 2000) addrCache.clear();
+    const coords = encodeURIComponent(JSON.stringify(missing.map(u => ({ lon: u.lon, lat: u.lat }))));
+    const r = await fetch(`https://geocode-maps.wialon.com/${WIALON_HOST}/gis_geocode?coords=${coords}&flags=1255211008&gis_sid=${wl.gisSid}`, { signal: AbortSignal.timeout(6000) });
+    const list = await r.json();
+    if (Array.isArray(list)) missing.forEach((u, i) => addrCache.set(key(u), String(list[i] || '').replace(/\s*,\s*/g, ', ').replace(/\s+/g, ' ').trim()));
+  } catch { /* geokoder cavab vermədi */ }
+  for (const u of units) if (u.lat != null) u.address = addrCache.get(key(u)) || '';
+}
 async function gpsUnits() {
-  if (wl.data && Date.now() - wl.at < 15000) return wl.data;
+  if (wl.data && Date.now() - wl.at < 10000) return wl.data;
   for (let i = 0; i < 2; i++) {
     if (!wl.sid) {
       const l = await wialon('token/login', { token: WIALON_TOKEN });
       if (!l.eid) throw new HttpError(502, 'Wialon girişi alınmadı (token yoxlanılsın)');
-      wl.sid = l.eid;
+      Object.assign(wl, { sid: l.eid, gisSid: l.gis_sid, uid: l.user?.id });
     }
     const r = await wialon('core/search_items', {
       spec: { itemsType: 'avl_unit', propName: 'sys_name', propValueMask: '*', sortType: 'sys_name' },
       force: 1, flags: 1025, from: 0, to: 0,
     }, wl.sid);
     if (r.error) { wl.sid = null; continue; } // sessiya bitib → yenidən giriş
-    wl.data = r.items.map(i => ({ id: String(i.id), name: i.nm, lat: i.pos?.y, lon: i.pos?.x, speed: i.pos?.s, time: i.pos?.t }));
-    wl.at = Date.now();
-    return wl.data;
+    const units = r.items.map(i => ({ id: String(i.id), name: i.nm, lat: i.pos?.y, lon: i.pos?.x, speed: i.pos?.s ?? 0, course: i.pos?.c, time: i.pos?.t }));
+    for (const u of units) { // dayanma başlanğıcı: maşın eyni yerdə (≈60 m) sürətsiz ilk dəfə görünəndən
+      if (u.lat == null || u.speed > 3) { stopped.delete(u.id); continue; }
+      const s = stopped.get(u.id);
+      if (!s || Math.abs(s.lat - u.lat) > 0.0006 || Math.abs(s.lon - u.lon) > 0.0008) stopped.set(u.id, { lat: u.lat, lon: u.lon, since: u.time });
+      u.stopped_since = stopped.get(u.id).since;
+    }
+    await addAddresses(units);
+    wl.data = units; wl.at = Date.now();
+    return units;
   }
   throw new HttpError(502, 'Wialon cavab vermədi');
 }
@@ -399,7 +422,9 @@ on('GET', '/api/gps', 'gps', async ({ u }) => {
     return { ...un, staff_id: s?.id, staff_name: s?.name, zone_id: s?.zone_id };
   });
   if (u.role === 'driver') units = units.filter(un => un.staff_id === u.id); // sürücü yalnız özünü görür
-  return { configured: true, units };
+  // Wialon-un öz xəritəsi (Gurtam Maps): kafellər GIS sessiyası ilə açılır; {z} = 17 − zoom
+  const tiles = wl.gisSid ? `https://render-maps.wialon.com/${WIALON_HOST}/gis_render/{x}_{y}_{z}/${wl.uid}/tile.png?gis_sid=${wl.gisSid}` : null;
+  return { configured: true, units, tiles, now: Math.floor(Date.now() / 1000) };
 });
 
 // İdarəetmə (yalnız super admin)
