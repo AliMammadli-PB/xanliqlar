@@ -152,3 +152,11 @@ LEFT JOIN (SELECT customer_id, sum(total_amount) t FROM orders WHERE status = 'c
 LEFT JOIN (SELECT customer_id, sum(amount) t FROM payments GROUP BY 1) p ON p.customer_id = c.id;
 
 -- GPS yeri saxlanmır — canlı Wialon API-dən oxunur (staff.wialon_unit_id).
+
+-- Cihazdan gələn əməliyyatların təkrarının qarşısı (X-Op-Id): eyni əməliyyat ikinci dəfə icra olunmur, saxlanmış cavab qaytarılır.
+CREATE TABLE IF NOT EXISTS ops (
+  id       uuid PRIMARY KEY,
+  staff_id uuid NOT NULL,
+  response jsonb,
+  at       timestamptz NOT NULL DEFAULT now()
+);

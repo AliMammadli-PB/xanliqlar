@@ -1,0 +1,75 @@
+# Hesab təcridi: birinci hesabın oflayn növbəsi ikinci hesaba görünmür; birinci hesab qayıdanda göndərilir.
+# Tələb: sınaq serverində ${LOGIN2}/${PW2} hesabı.
+appId: az.xanliqlar.app
+---
+- setAirplaneMode: disabled
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 30000
+- runFlow: alt/giris.yaml
+- runFlow: alt/sinxron.yaml
+- extendedWaitUntil:
+    visible: ".*müştəri · .*sifariş.*"
+    timeout: 30000
+- back
+- setAirplaneMode: enabled
+- tapOn: "Müştərilər"
+- tapOn: "Ad və ya telefon axtar.*"
+- inputText: "Elmira"
+- hideKeyboard
+- tapOn: ".*Elmira Yasamal.*"
+- tapOn: "Ödəniş"
+- extendedWaitUntil:
+    visible: ".*Ödənişi yaz.*"
+    timeout: 10000
+- tapOn: ".*Məbləğ.*"
+- eraseText: 12
+- inputText: "1"
+- hideKeyboard
+- tapOn: ".*Ödənişi yaz.*"
+- extendedWaitUntil:
+    visible: ".*Redaktə.*"
+    timeout: 10000
+# oflayn çıxış → ikinci hesab
+- back
+- tapOn: "Daha çox"
+- scrollUntilVisible:
+    element: "Çıxış"
+    centerElement: true
+- tapOn: "Çıxış"
+- assertVisible: ".*göndərilməmiş əməliyyat var.*"
+- tapOn: "Çıxış"
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 10000
+- setAirplaneMode: disabled
+- tapOn: "Login"
+- inputText: ${LOGIN2}
+- tapOn: "Parol"
+- inputText: ${PW2}
+- hideKeyboard
+- tapOn: "Daxil ol"
+- extendedWaitUntil:
+    visible: "Daha çox"
+    timeout: 30000
+- runFlow: alt/sinxron.yaml
+- assertNotVisible: ".*Ödəniş · .*"
+- takeScreenshot: 25-ikinci-hesab-novbe-bos
+- back
+- scrollUntilVisible:
+    element: "Çıxış"
+    centerElement: true
+- tapOn: "Çıxış"
+- tapOn: "Çıxış"
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 10000
+# birinci hesab qayıdır → növbəsi göndərilir
+- runFlow: alt/giris.yaml
+- runFlow: alt/sinxron.yaml
+- extendedWaitUntil:
+    visible: "Onlayn"
+    timeout: 60000
+- assertNotVisible: ".*Ödəniş · .*"

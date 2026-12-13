@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Yeni versiya: versionCode-u artır, versionName-i dəyiş, build.sh işlət, admin paneldən (Ayarlar) dərc et. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="az.xanliqlar.app" android:versionCode="10" android:versionName="1.0.9">
-    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34" />
+<!-- Versiya, paket adı və SDK səviyyələri build.gradle-dadır. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />   <!-- bağlantı qayıdanda dərhal sinxron -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />     <!-- yeni sifariş / gələn zəng bildirişi (Android 13+) -->
     <!-- Daxili səsli/görüntülü zəng (WebRTC) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -11,8 +11,9 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application android:label="Xanlıqlar" android:icon="@mipmap/icon" android:allowBackup="false"
+        android:usesCleartextTraffic="${cleartext}"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true"
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

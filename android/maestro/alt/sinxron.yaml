@@ -1,0 +1,11 @@
+# Köməkçi: Daha çox → Sinxronizasiya ekranını açır.
+appId: az.xanliqlar.app
+---
+- tapOn: "Daha çox"
+- scrollUntilVisible:
+    element: "Sinxronizasiya .*"
+    centerElement: true
+- tapOn: "Sinxronizasiya .*"
+- extendedWaitUntil:
+    visible: ".*Cihazdakı nüsxə.*"
+    timeout: 10000

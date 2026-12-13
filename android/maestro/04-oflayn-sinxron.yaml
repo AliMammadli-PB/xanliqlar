@@ -1,0 +1,81 @@
+# Oflayn iş: internetsiz yenidən açılış (əvvəl giriş etmiş hesab), nüsxədən müştəri axtarışı, oflayn sifariş + çatdırma,
+# tətbiq yenidən başlayanda növbənin qalması, bağlantı qayıdanda avtomatik sinxron.
+appId: az.xanliqlar.app
+---
+- setAirplaneMode: disabled
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 30000
+- runFlow: alt/giris.yaml
+- runFlow: alt/sinxron.yaml
+- extendedWaitUntil:
+    visible: ".*müştəri · .*sifariş.*"   # nüsxə cihaza endi
+    timeout: 30000
+- assertVisible: "Onlayn"
+# internet kəsilir, tətbiq tam bağlanıb açılır
+- setAirplaneMode: enabled
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: ".*Bu gün yığılan.*"
+    timeout: 30000
+- assertVisible: ".*İnternet yoxdur.*"
+- takeScreenshot: 21-oflayn-icmal
+# nüsxədən müştəri → yeni sifariş
+- tapOn: "Müştərilər"
+- extendedWaitUntil:
+    visible: ".*Borclu.*"
+    timeout: 10000
+- tapOn: "Ad və ya telefon axtar.*"
+- inputText: "Elmira"
+- hideKeyboard
+- extendedWaitUntil:
+    visible: ".*Elmira Yasamal.*"
+    timeout: 10000
+- tapOn: ".*Elmira Yasamal.*"
+- extendedWaitUntil:
+    visible: ".*Redaktə.*"
+    timeout: 10000
+- tapOn: "Sifariş"
+- extendedWaitUntil:
+    visible: ".*Yarat və sürücüyə göndər.*"
+    timeout: 10000
+- tapOn: ".*Yarat və sürücüyə göndər.*"
+- extendedWaitUntil:
+    visible: ".*Redaktə.*"
+    timeout: 10000
+# sifariş siyahıda "göndərilməyib" nişanı ilə görünür, oflayn çatdırılır
+- back
+- tapOn: "Sifarişlər"
+- extendedWaitUntil:
+    visible: ".*göndərilməyib.*"
+    timeout: 10000
+- takeScreenshot: 22-oflayn-sifaris
+- tapOn: ".*göndərilməyib.*"
+- extendedWaitUntil:
+    visible: ".*Çatdırıldı.*"
+    timeout: 10000
+- tapOn: "Çatdırıldı"
+- extendedWaitUntil:
+    visible: ".*Çatdırılan.*"
+    timeout: 10000
+# tətbiq öldürülüb açılır — növbə yerindədir
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: ".*Bu gün yığılan.*"
+    timeout: 30000
+- runFlow: alt/sinxron.yaml
+- assertVisible: "Oflayn"
+- assertVisible: ".*Yeni sifariş · .*Elmira.*"
+- assertVisible: ".*Çatdırma · .*Elmira.*"
+- takeScreenshot: 23-oflayn-novbe
+# bağlantı qayıdır → özü göndərir
+- setAirplaneMode: disabled
+- extendedWaitUntil:
+    visible: "Onlayn"
+    timeout: 90000
+- assertNotVisible: ".*Yeni sifariş · .*"
+- takeScreenshot: 24-sinxron-oldu

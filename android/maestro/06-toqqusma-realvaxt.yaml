@@ -1,0 +1,62 @@
+# Toqquşma: oflayn redaktə edilən müştəri eyni vaxtda serverdə dəyişir → sinxron "alınmadı" göstərir, istifadəçi öz variantını yazdırır.
+# Real vaxt: serverdə yaranan sifariş açıq siyahıda toxunmadan görünür. API çağırışları: alt/server.js (sınaq serveri).
+appId: az.xanliqlar.app
+---
+- setAirplaneMode: disabled
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 30000
+- runFlow: alt/giris.yaml
+- tapOn: "Müştərilər"
+- tapOn: "Ad və ya telefon axtar.*"
+- inputText: "Elmira"
+- hideKeyboard
+- tapOn: ".*Elmira Yasamal.*"
+- extendedWaitUntil:
+    visible: ".*Redaktə.*"
+    timeout: 10000
+- setAirplaneMode: enabled
+- tapOn: "Redaktə"
+- extendedWaitUntil:
+    visible: ".*Yadda saxla.*"
+    timeout: 10000
+- tapOn: "Bidon sayı"
+- eraseText: 4
+- inputText: "7"
+- hideKeyboard
+- tapOn: ".*Yadda saxla.*"
+- extendedWaitUntil:
+    visible: ".*Redaktə.*"
+    timeout: 10000
+- runScript:
+    file: alt/server.js
+    env:
+      ACTION: edit
+- setAirplaneMode: disabled
+- back
+- runFlow: alt/sinxron.yaml
+- extendedWaitUntil:
+    visible: ".*Müştəri başqa cihazda dəyişdirilib.*"
+    timeout: 90000
+- assertVisible: "Alınmadı"
+- takeScreenshot: 26-toqqusma
+- tapOn: "Mənim variantımı yaz"
+- extendedWaitUntil:
+    visible: "Onlayn"
+    timeout: 30000
+# real vaxt
+- back
+- tapOn: "Sifarişlər"
+- extendedWaitUntil:
+    visible: ".*Çatdırılan.*"
+    timeout: 10000
+- runScript:
+    file: alt/server.js
+    env:
+      ACTION: order
+- extendedWaitUntil:
+    visible: ".*real vaxt sınağı.*|.*Elmira Yasamal.*"
+    timeout: 20000
+- takeScreenshot: 27-real-vaxt

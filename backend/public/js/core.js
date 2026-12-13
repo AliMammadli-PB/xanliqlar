@@ -1,0 +1,111 @@
+'use strict';
+// Xanlıqlar tətbiqi — admin panel (brauzer) və APK (WebView) eyni koddur.
+
+// ── köməkçilər ──────────────────────────────────────────────────────────────
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true"><use href="#${n}"/></svg>`;
+const num = n => {
+  const [a, b] = (Math.round((+n || 0) * 100) / 100).toFixed(2).split('.');
+  return a.replace(/\B(?=(\d{3})+$)/g, ' ') + (b === '00' ? '' : '.' + b);
+};
+const m = n => num(n) + ' ₼';
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const pd = s => { const [y, mo, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, mo - 1, d); };
+const addDays = (s, n) => { const d = pd(s); d.setDate(d.getDate() + n); return ymd(d); };
+const today = () => ymd(new Date());
+const DOW = ['Baz', 'B.e', 'Ç.a', 'Çər', 'C.a', 'Cüm', 'Şən'], MON = ['Yan', 'Fev', 'Mar', 'Apr', 'May', 'İyn', 'İyl', 'Avq', 'Sen', 'Okt', 'Noy', 'Dek'];
+const overviewDate = date => {
+  const day = pd(date);
+  const months = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avqust', 'sentyabr', 'oktyabr', 'noyabr', 'dekabr'];
+  const weekdays = ['bazar', 'bazar ertəsi', 'çərşənbə axşamı', 'çərşənbə', 'cümə axşamı', 'cümə', 'şənbə'];
+  return `${day.getDate()} ${months[day.getMonth()]}, ${weekdays[day.getDay()]}`;
+};
+const dlabel = s => { const d = pd(s); return `${d.getDate()} ${MON[d.getMonth()]}`; };
+const tlabel = iso => { const d = new Date(iso); return `${d.getDate()} ${MON[d.getMonth()]} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const daysAgo = iso => iso ? Math.floor((Date.now() - new Date(iso)) / 864e5) : null;
+// Adların əvvəlindəki müştəri kodu (rəqəm) baş hərflərə düşmür: "10 Rəşad Dizayner" → RD
+const initials = n => { const w = String(n || '?').split(/\s+/).filter(Boolean), t = w.filter(x => !/^\d/.test(x)); return (t.length ? t : w).slice(0, 2).map(x => x[0]).join('').toLocaleUpperCase('az'); };
+const uuid = () => {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+};
+const mapUrl = c => c.address_url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.address || '')}`;
+const store = (k, v) => { try { localStorage[k] = JSON.stringify(v); } catch { /* yaddaş dolub — keşsiz davam */ } };
+const load = (k, d) => { try { return JSON.parse(localStorage[k]) ?? d; } catch { return d; } };
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3200);
+}
+// Toxunuş əks-səsi: APK-da sistem haptikası (icazə tələb etmir), brauzerdə vibrasiya. 0 — toxunuş, 1 — uğur, 2 — xəbərdarlıq
+// Şəkilli ikonlar (yaşıl-krem dəst). Adı olmayan yerdə xətt ikonu qalır.
+const ART = {
+  dash: 'overview', orders: 'orders', customers: 'customers', more: 'more', order: 'orders', newOrder: 'orders',
+  customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', debts: 'debt',
+  cash: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
+  talk: 'video', staff: 'staff', staffForm: 'staff', zones: 'zones', products: 'bottle', productForm: 'bottle', settings: 'settings',
+};
+const art = (name, fallback) => name
+  ? `<img class="art art-${name}" src="art/r105/${name}.webp" alt="" width="40" height="40" draggable="false">`
+  : ic(fallback, 'sm');
+const haptic = (kind = 0) => { try { window.XanApp?.haptic ? XanApp.haptic(kind) : navigator.vibrate?.(kind ? [12, 40, 18] : 8); } catch { /* dəstəklənmir */ } };
+// Tema: sistem / açıq / tünd (Ayarlar-dan dəyişir)
+const THEME = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const pref = load('theme', 'system'), dark = pref === 'dark' || (pref === 'system' && THEME.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#090e16' : '#f1f3f6';
+  try { window.XanApp?.theme?.(dark ? 1 : 0); } catch { /* köhnə qabıq */ }
+  dispatchEvent(new Event('xan-theme'));
+}
+THEME.addEventListener('change', applyTheme); applyTheme();
+// Şaquli dartma: barmağı 1:1 izləyir (--y), buraxanda yer və sürətə görə qərar verilir
+function dragY(handle, target, { min = () => 0, max, start = () => 0, end }) {
+  handle.addEventListener('pointerdown', e => {
+    const y0 = e.clientY, base = start(); let y = base, t = e.timeStamp, v = 0;
+    handle.setPointerCapture(e.pointerId); target.classList.add('drag');
+    const move = ev => { const ny = Math.min(max(), Math.max(min(), base + ev.clientY - y0)); v = (ny - y) / Math.max(1, ev.timeStamp - t); y = ny; t = ev.timeStamp; target.style.setProperty('--y', y + 'px'); };
+    const up = () => { ['pointermove', 'pointerup', 'pointercancel'].forEach((n, i) => handle.removeEventListener(n, i ? up : move)); target.classList.remove('drag'); end(y, v); };
+    handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', up); handle.addEventListener('pointercancel', up);
+  });
+}
+// Alt vərəq (bildiriş, təsdiq, ad daxil etmə). Aşağı dartmaq, fon və "geri" bağlayır.
+function sheet(html, onClose) {
+  const d = document.createElement('dialog');
+  d.className = 'sheet'; d.innerHTML = '<div class="grab"></div>' + html;
+  d.shut = result => {
+    if (d.classList.contains('closing')) return;
+    d.classList.add('closing'); d.style.removeProperty('--y');
+    const done = () => { if (d.isConnected) { d.close(); d.remove(); } onClose?.(result); };
+    matchMedia('(prefers-reduced-motion: reduce)').matches ? done() : setTimeout(done, 220);
+  };
+  d.addEventListener('cancel', e => { e.preventDefault(); d.shut(); });
+  d.addEventListener('click', e => { const r = d.getBoundingClientRect(); if (e.target === d && (e.clientY < r.top || e.clientX < r.left || e.clientX > r.right)) d.shut(); });
+  dragY(d.querySelector('.grab'), d, { max: () => d.offsetHeight, end: (y, v) => (y > d.offsetHeight * .3 || v > .5) ? d.shut() : d.style.setProperty('--y', '0px') });
+  document.body.append(d); d.showModal();
+  return d;
+}
+const ask = (title, msg = '', ok = 'Bəli', danger = false) => new Promise(res => {
+  const d = sheet(`<h2>${esc(title)}</h2>${msg ? `<p class="msg">${esc(msg)}</p>` : ''}<div class="row2" style="margin-top:14px"><button class="btn ghost" data-r="0">Ləğv et</button><button class="btn ${danger ? 'danger' : 'primary'}" data-r="1">${esc(ok)}</button></div>`, r => res(!!r));
+  d.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) d.shut(b.dataset.r === '1'); });
+});
+const askText = (title, value = '') => new Promise(res => {
+  const d = sheet(`<h2>${esc(title)}</h2><form>${field('pin', 'Ad', inp('ask-text', value, 'required autocomplete="off"'))}<div class="row2" style="margin-top:14px"><button type="button" class="btn ghost" data-r="0">Ləğv et</button><button class="btn primary">Saxla</button></div></form>`, r => res(r || null));
+  d.querySelector('form').onsubmit = e => { e.preventDefault(); d.shut(d.querySelector('input').value.trim()); };
+  d.addEventListener('click', e => { if (e.target.closest('[data-r]')) d.shut(); });
+  d.querySelector('input').select();
+});
+
+// ── vəziyyət ────────────────────────────────────────────────────────────────
+// token, boot, outbox və done başlanğıcda yerli bazadan yüklənir (db.js, main.js); uid — bu cihazda son giriş edən hesab
+const S = { token: '', uid: load('uid', ''), boot: null, tab: null, stack: [], outbox: [], done: {} };
+const U = () => S.boot.user, P = () => S.boot.user.perms;
+const zn = id => (S.boot.zones.find(z => z.id === +id) || {}).name || 'Zonasız';
+const ROLE = { super: 'Super admin', seller: 'Satıcı', driver: 'Sürücü' };
+const PERM_LABEL = { customers: 'Müştəriləri görmək', customers_edit: 'Müştəri yaratmaq / dəyişmək', orders: 'Bütün sifarişlər (yarat, təyin et)', deliver: 'Çatdırma (öz sifarişləri)', payments: 'Ödəniş almaq', calls: 'Zəng mərkəzi', debts: 'Borclar', reports: 'İcmal və hesabatlar', gps: 'Canlı xəritə' };
+const ROLE_DEFAULTS = { seller: ['customers', 'customers_edit', 'orders', 'payments', 'calls', 'debts', 'gps'], driver: ['customers', 'deliver', 'payments', 'debts', 'gps'] };

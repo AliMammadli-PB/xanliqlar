@@ -2,7 +2,7 @@
 
 ## Ünvanlar
 - Tətbiq / admin panel: https://xanliqlar.az/app/ (brauzerdə admin panel, telefonda APK — eyni sistem)
-- APK: https://xanliqlar.az/app/releases/xanliqlar-1.0.9.apk (Ayarlar → "Android tətbiqini yüklə")
+- APK: https://xanliqlar.az/app/releases/xanliqlar-1.1.0.apk (Ayarlar → "Android tətbiqini yüklə")
 - Köhnə sayt və köhnə admin (xanliqlar.az) dəyişməyib, paralel işləyir.
 
 ## Server (`ssh pos`)
@@ -22,20 +22,40 @@ Bərpa: `zcat /var/backups/xanliqlar/xanliqlar-TARİX.sql.gz | sudo -u postgres 
 `.env` faylında `WIALON_TOKEN=` sətrinə tokeni yazın, sonra `pm2 restart xanliqlar-app`.
 Hər sürücünün "Wialon maşın adı və ya ID" sahəsi İşçilər bölməsində doldurulur.
 
-## Kod yeniləməsi (veb tərəf)
+## Kod yeniləməsi
 `rsync -a --exclude node_modules --exclude .env --exclude releases backend/ pos:/var/www/xanliqlar-app/` → `ssh pos pm2 restart xanliqlar-app`.
-Ekran dəyişiklikləri telefonlara dərhal çatır (APK yeniləməsi lazım deyil).
+- **Server və sayt** (brauzerdə açılan panel) dərhal yenilənir.
+- **Android tətbiqi (1.1.0-dan):** interfeys APK-nın içindədir, saytdan yüklənmir. Ekran dəyişikliyi telefonlara yalnız yeni APK versiyası ilə çatır; server yalnız məlumat (API) üçündür.
 
-## Yeni APK versiyası (yalnız qabıq dəyişəndə)
-1. `android/AndroidManifest.xml`: `versionCode` +1, `versionName` dəyiş.
-2. `android/build.sh` (Ubuntu: `aapt zipalign apksigner dalvik-exchange android-sdk-platform-23 openjdk-17-jdk-headless`), sonra `android/sign.sh`.
+## Yeni APK versiyası
+Tələb: JDK 17+, Android SDK (platform 34, build-tools 34); `android/local.properties` → `sdk.dir=…`. İnternet yalnız Gradle asılılıqları üçün lazımdır.
+1. `android/build.gradle`: `versionCode` +1, `versionName` dəyiş.
+2. `cd android && ./gradlew assembleRelease` → `build/outputs/apk/release/xanliqlar-<versiya>.apk` (imzalı; `backend/public` avtomatik paketə düşür).
 3. Super admin: Ayarlar → "Yeni versiya dərc et" (fayl, versiya, kod). Telefonlarda Ayarlar → "İndi yenilə".
 
-**İmza açarı:** `android/keystore/` (git-ə düşmür). İtərsə mövcud tətbiqi yeniləmək mümkün olmaz — ehtiyat nüsxəsini ayrıca təhlükəsiz yerdə saxlayın.
+Sınaq quruluşu: `./gradlew assembleStaging` — emulyatordan `10.0.2.2:3046` ünvanındakı sınaq serverinə qoşulur (heç vaxt dərc olunmur).
+
+**İmza açarı:** `android/keystore/` (git-ə düşmür; parol `keystore/.kspass`). İtərsə mövcud tətbiqi yeniləmək mümkün olmaz — ehtiyat nüsxəsini ayrıca təhlükəsiz yerdə saxlayın.
+
+## Oflayn iş və sinxronizasiya
+- Cihazda IndexedDB bazası var, hər hesab üçün ayrıca: müştərilər və −14…+21 günün sifarişləri (`GET /api/sync`), son açılan ekranların keşi, göndərilməmiş əməliyyatlar.
+- İnternetsiz işləyən əməliyyatlar: sifariş yaratmaq, çatdırmaq, ödəniş, xərc, müştəri yaratmaq/dəyişmək. Onlar növbəyə düşür, bağlantı qayıdanda sıra ilə göndərilir (30 saniyədən bir də cəhd olunur).
+- Hər əməliyyatın unikal `X-Op-Id` başlığı var; server onu `ops` cədvəlində saxlayır və təkrar gələndə ikinci dəfə icra etmir.
+- Toqquşma: sifariş başqa cihazda artıq çatdırılıbsa və ya müştəri o vaxtdan dəyişibsə server 409 qaytarır. Belə əməliyyat silinmir — Daha çox → Sinxronizasiya ekranında "Yenidən cəhd / Mənim variantımı yaz / Ləğv et" seçilir.
+- Bu cihazda ilk giriş üçün internet lazımdır; sonra tətbiq internetsiz də açılır. Giriş açarı APK-da Android Keystore ilə şifrələnir.
+- Oflayn nüsxədə olmayanlar: zəng mərkəzi, hesabatların təzə rəqəmləri, canlı xəritə, serverdəki ödəniş tarixçəsi.
+
+## Real vaxt
+Hər dəyişiklikdən sonra server onlayn cihazlara hadisə göndərir (`/api/rtc/poll` uzun sorğusu) və açıq siyahılar özü yenilənir. Tətbiq arxa fonda açıqdırsa yeni sifariş və gələn zəng sistem bildirişi kimi görünür; tətbiq tam bağlıdırsa bildiriş gəlmir (push xidməti yoxdur).
+
+## Daxili zəng üçün TURN (istəyə görə)
+Standart halda yalnız STUN işləyir; iki tərəf də sərt mobil NAT arxasındadırsa zəng qurulmaya bilər. TURN serveri (coturn, `use-auth-secret`) qurulduqdan sonra `.env`-ə yazın:
+`TURN_URLS=turn:<server IP>:3478?transport=udp,turn:<server IP>:3478?transport=tcp` və `TURN_SECRET=<coturn static-auth-secret>` → `pm2 restart xanliqlar-app`. Server cihazlara 12 saatlıq müvəqqəti parol verir (`GET /api/rtc/ice`).
 
 ## Yoxlamalar
 - `node backend/zones.js` — zona tapma özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
+- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–06: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt.
 
 ## Müştəri köçürməsi
 `node --env-file=.env migrate-customers.js /var/www/xanliqlar/data/customers.json` — təkrar işlədilə bilər, yalnız yeni müştəriləri əlavə edir.

@@ -1,0 +1,16 @@
+# Köməkçi: giriş ekranındadırsa ${LOGIN}/${PW} ilə daxil olur, sonra İcmalı gözləyir.
+appId: az.xanliqlar.app
+---
+- runFlow:
+    when:
+      visible: "Daxil ol"
+    commands:
+      - tapOn: "Login"
+      - inputText: ${LOGIN}
+      - tapOn: "Parol"
+      - inputText: ${PW}
+      - hideKeyboard
+      - tapOn: "Daxil ol"
+- extendedWaitUntil:
+    visible: ".*Bu gün yığılan.*"
+    timeout: 30000

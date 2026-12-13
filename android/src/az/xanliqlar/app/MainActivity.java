@@ -15,17 +15,30 @@ import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.webkit.WebViewAssetLoader;
 
 /**
- * Xanlıqlar tətbiqi: xanliqlar.az/app/ veb tətbiqinin qabığı.
- * Ekranlar və offline iş veb tərəfdədir (service worker + lokal növbə); burada yalnız WebView,
- * xarici keçidlər (zəng, xəritə, APK yeniləməsi) və versiya körpüsü var.
+ * Xanlıqlar tətbiqi. İnterfeys (HTML, CSS, JS, şriftlər, şəkillər, xəritə kitabxanası) APK-nın içindədir (assets/www) və
+ * WebViewAssetLoader ilə HOME ünvanı altında verilir — internet olmadan, ilk açılışda da işləyir. Şəbəkəyə yalnız
+ * API (HOME + "api/…") və APK yeniləməsi (HOME + "releases/…") sorğuları gedir: onlar paketdə olmadığı üçün ötürülür.
+ * Oflayn məlumat və sinxron növbəsi veb tərəfdə IndexedDB-dədir; burada WebView, təhlükəsizlik, Keystore, bildiriş və körpü var.
  */
 public class MainActivity extends Activity {
-    static final String HOME = "https://xanliqlar.az/app/";
-    private static final int REQUEST_MEDIA = 1;
+    static final String HOME = BuildConfig.HOME;
+    static final Uri HOME_URI = Uri.parse(HOME);
+    private static final int REQUEST_MEDIA = 1, REQUEST_NOTIFY = 2;
+    private static final String CHANNEL = "xan";
+    private static final java.util.Map<String, String> MIME = new java.util.HashMap<>();
+    static {
+        String[] m = { "html", "text/html", "js", "text/javascript", "css", "text/css", "json", "application/json", "svg", "image/svg+xml",
+            "png", "image/png", "webp", "image/webp", "woff2", "font/woff2", "webmanifest", "application/manifest+json" };
+        for (int i = 0; i < m.length; i += 2) MIME.put(m[i], m[i + 1]);
+    }
+    private WebViewAssetLoader assets;
     private WebView web;
     private boolean pendingMediaCanceled;
     private PermissionRequest pendingMedia;   // kamera/mikrofon sorğusu sistem icazəsini gözləyir
@@ -37,17 +50,46 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         setContentView(web);
 
+        // Paketdəki interfeys: HOME altındakı yol assets/www-də varsa oradan, yoxdursa (api/, releases/) şəbəkədən
+        assets = new WebViewAssetLoader.Builder()
+            .setDomain(HOME_URI.getAuthority()).setHttpAllowed("http".equals(HOME_URI.getScheme()))
+            .addPathHandler(HOME_URI.getPath(), new WebViewAssetLoader.PathHandler() {
+                @Override
+                public WebResourceResponse handle(String path) {
+                    if (path.isEmpty()) path = "index.html";
+                    if (path.contains("..") || path.startsWith("api/") || path.startsWith("releases/")) return null;
+                    try {
+                        String ext = path.substring(path.lastIndexOf('.') + 1);
+                        return new WebResourceResponse(MIME.containsKey(ext) ? MIME.get(ext) : "application/octet-stream",
+                            ext.matches("html|js|css|json|svg|webmanifest") ? "utf-8" : null, getAssets().open("www/" + path));
+                    } catch (java.io.IOException e) { return null; }
+                }
+            }).build();
+        if (android.os.Build.VERSION.SDK_INT >= 24) {   // köhnə versiyadan qalan xidmət işçisi də paketdən oxusun
+            android.webkit.ServiceWorkerController.getInstance().setServiceWorkerClient(new android.webkit.ServiceWorkerClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) { return local(request); }
+            });
+        }
+
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);   // giriş tokeni və offline növbə localStorage-dadır
-        web.addJavascriptInterface(new Bridge(), "XanApp");
+        s.setDomStorageEnabled(true);   // IndexedDB (oflayn nüsxə, növbə) və cihaz ayarları
+        // Sərt WebView siyasəti: fayl/content:// girişi yox, qarışıq (http) məzmun yox, yeni pəncərə yox, yer məlumatı yox
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setGeolocationEnabled(false);
+        s.setSupportMultipleWindows(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (android.os.Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        web.addJavascriptInterface(new Bridge(), "XanApp");   // yalnız HOME yüklənir (aşağıda başqa ünvana keçid bloklanır)
         s.setMediaPlaybackRequiresUserGesture(false);   // gələn zəngin səsi toxunmadan oxunsun
         web.setWebChromeClient(new WebChromeClient() {   // alert/confirm/prompt dialoqları + zəng üçün kamera/mikrofon
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 Uri origin = request.getOrigin();
-                if (!"https".equals(origin.getScheme()) || !"xanliqlar.az".equals(origin.getHost())
-                        || (origin.getPort() != -1 && origin.getPort() != 443) || pendingMedia != null) {
+                if (!HOME_URI.getScheme().equals(origin.getScheme()) || !HOME_URI.getAuthority().equals(origin.getAuthority()) || pendingMedia != null) {
                     request.deny();
                     return;
                 }
@@ -81,16 +123,10 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public void onReceivedError(WebView view, int code, String description, String failingUrl) {
-                if (!HOME.equals(failingUrl)) return;
-                // İlk açılış internetsiz olduqda (keş hələ yoxdur)
-                view.loadDataWithBaseURL(null,
-                    "<meta name='viewport' content='width=device-width'><body style='font-family:sans-serif;text-align:center;padding:80px 24px;background:#f5f5ef;color:#142d24'>"
-                    + "<h2>İnternet bağlantısı yoxdur</h2><p style='color:#5e6f67'>Tətbiqin ilk açılışı üçün internet lazımdır.</p>"
-                    + "<a href='" + HOME + "' style='display:inline-block;margin-top:16px;background:#146344;color:#fff;padding:14px 26px;border-radius:14px;text-decoration:none;font-weight:bold'>Yenidən cəhd et</a></body>",
-                    "text/html", "utf-8", null);
-            }
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) { return local(request); }
         });
+        watchNetwork();
+        askNotifications();
         web.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String ua, String disposition, String mime, long length) {
@@ -111,6 +147,55 @@ public class MainActivity extends Activity {
         pendingMedia = null;
         if (pendingMediaCanceled) return;
         if (ok) request.grant(request.getResources()); else request.deny();
+    }
+
+    /** GET sorğusu paketdəki fayla düşürsə onu qaytarır; əks halda null → WebView şəbəkəyə gedir. */
+    WebResourceResponse local(WebResourceRequest request) {
+        return "GET".equals(request.getMethod()) ? assets.shouldInterceptRequest(request.getUrl()) : null;
+    }
+
+    /** Şəbəkə qayıdanda veb tərəfə xəbər: gözləyən əməliyyatlar dərhal göndərilsin (tətbiq arxa fonda olsa da). */
+    private void watchNetwork() {
+        if (android.os.Build.VERSION.SDK_INT < 24) return;
+        try {
+            ((android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE)).registerDefaultNetworkCallback(
+                new android.net.ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(android.net.Network network) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() { web.evaluateJavascript("window.xanOnline && window.xanOnline()", null); }
+                        });
+                    }
+                });
+        } catch (Exception e) { /* icazə yoxdur → veb tərəfin öz yoxlaması qalır */ }
+    }
+
+    private void askNotifications() {
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            android.app.NotificationChannel ch = new android.app.NotificationChannel(CHANNEL, "Sifariş və zənglər", android.app.NotificationManager.IMPORTANCE_HIGH);
+            ((android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).createNotificationChannel(ch);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("asked_notify", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("asked_notify", true).apply();   // bir dəfə soruşulur
+            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, REQUEST_NOTIFY);
+        }
+    }
+
+    /** Android Keystore-dakı AES açarı (cihazdan çıxarıla bilmir). Giriş tokeni onunla şifrələnib saxlanır. */
+    private javax.crypto.SecretKey secretKey() throws Exception {
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (!ks.containsAlias("xan-session")) {
+            javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            g.init(new android.security.keystore.KeyGenParameterSpec.Builder("xan-session",
+                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build());
+            g.generateKey();
+        }
+        return (javax.crypto.SecretKey) ks.getKey("xan-session", null);
     }
 
     private void openExternal(String url) {
@@ -150,6 +235,47 @@ public class MainActivity extends Activity {
 
     /** Veb tətbiq quraşdırılmış versiyanı buradan oxuyur (Ayarlar → yeniləmə). */
     class Bridge {
+        /** Şifrələnmiş anbar (Keystore AES-256-GCM): dəyər boşdursa silinir. */
+        @JavascriptInterface
+        public void secureSet(String name, String value) {
+            if (name == null || !name.matches("[a-z]{1,20}")) return;
+            android.content.SharedPreferences.Editor e = getSharedPreferences("secure", MODE_PRIVATE).edit();
+            try {
+                if (value == null || value.isEmpty()) e.remove(name);
+                else {
+                    javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+                    c.init(javax.crypto.Cipher.ENCRYPT_MODE, secretKey());
+                    e.putString(name, android.util.Base64.encodeToString(c.getIV(), android.util.Base64.NO_WRAP) + ":"
+                        + android.util.Base64.encodeToString(c.doFinal(value.getBytes("UTF-8")), android.util.Base64.NO_WRAP));
+                }
+            } catch (Exception x) { e.remove(name); }   // açar yaradıla bilmədi → açıq mətn saxlanmır, növbəti açılışda yenidən giriş
+            e.apply();
+        }
+
+        @JavascriptInterface
+        public String secureGet(String name) {
+            try {
+                String[] p = getSharedPreferences("secure", MODE_PRIVATE).getString(name, "").split(":");
+                if (p.length != 2) return "";
+                javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(javax.crypto.Cipher.DECRYPT_MODE, secretKey(), new javax.crypto.spec.GCMParameterSpec(128, android.util.Base64.decode(p[0], android.util.Base64.NO_WRAP)));
+                return new String(c.doFinal(android.util.Base64.decode(p[1], android.util.Base64.NO_WRAP)), "UTF-8");
+            } catch (Exception x) { return ""; }
+        }
+
+        /** Sistem bildirişi (tətbiq arxa fonda olanda yeni sifariş / gələn zəng). Toxunanda tətbiq açılır. */
+        @JavascriptInterface
+        public void notify(String title, String text, String tag) {
+            if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+            android.app.PendingIntent open = android.app.PendingIntent.getActivity(MainActivity.this, 0,
+                new Intent(MainActivity.this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), android.app.PendingIntent.FLAG_IMMUTABLE);
+            android.app.Notification.Builder b = android.os.Build.VERSION.SDK_INT >= 26
+                ? new android.app.Notification.Builder(MainActivity.this, CHANNEL) : new android.app.Notification.Builder(MainActivity.this);
+            b.setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title).setContentText(text)
+                .setStyle(new android.app.Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open);
+            ((android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).notify(tag == null ? "" : tag, 1, b.build());
+        }
+
         /** Toxunuş titrəməsi: 0 yüngül, 1 uğur, 2 xəbərdarlıq. Sistemin "toxunuş titrəməsi" ayarına tabedir, icazə tələb etmir. */
         @JavascriptInterface
         public void haptic(final int kind) {

@@ -1,0 +1,21 @@
+# İlk açılış internetsiz: interfeys APK-nın içindən yüklənir (serverə çata bilmir), giriş cəhdi aydın xəta verir.
+appId: az.xanliqlar.app
+---
+- setAirplaneMode: enabled
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 30000
+- assertVisible: "Çatdırılma və sürücülərin idarəsi"
+- takeScreenshot: 20-ilk-acilis-oflayn
+- tapOn: "Login"
+- inputText: ${LOGIN}
+- tapOn: "Parol"
+- inputText: ${PW}
+- hideKeyboard
+- tapOn: "Daxil ol"
+- extendedWaitUntil:
+    visible: ".*ilk giriş üçün bağlantı lazımdır.*"
+    timeout: 15000
+- setAirplaneMode: disabled

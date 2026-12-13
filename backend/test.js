@@ -2,8 +2,8 @@
 // Uçdan-uca yoxlama: işləyən serverə qarşı (boş test bazası). BASE, ADMIN_PASS mühit dəyişənləri.
 const assert = require('assert');
 const BASE = process.env.BASE || 'http://127.0.0.1:3046';
-async function call(token, method, path, body) {
-  const r = await fetch(`${BASE}/api/${path}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+async function call(token, method, path, body, extra = {}) {
+  const r = await fetch(`${BASE}/api/${path}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 const ok = async (...a) => { const r = await call(...a); assert.equal(r.status, 200, `${a[1]} ${a[2]} → ${r.status} ${JSON.stringify(r.data)}`); return r.data; };
@@ -70,5 +70,49 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
   assert.equal((await ok(admin, 'GET', 'gps')).configured, false);
   assert.equal((await call(admin, 'GET', 'customers/abc')).status, 400);
   assert.equal((await call(admin, 'GET', 'customers/999999999')).status, 404);
+
+  // ── oflayn sinxron: təkrarın qarşısı (X-Op-Id), toqquşmalar, nüsxə, real vaxt, ICE ──
+  const op = { 'X-Op-Id': '33333333-3333-4333-8333-333333333333' };
+  const n1 = await call(seller, 'POST', 'customers', { name: 'Oflayn Müştəri', address: 'Nərimanov' }, op);
+  const n2 = await call(seller, 'POST', 'customers', { name: 'Oflayn Müştəri', address: 'Nərimanov' }, op);
+  assert.equal(n1.status, 200); assert.equal(n2.data.id, n1.data.id, 'eyni əməliyyat ikinci dəfə yeni müştəri yaratmamalıdır');
+  assert.equal((await ok(seller, 'GET', 'customers?q=Oflayn')).rows.length, 1);
+  assert.equal((await call(driver, 'POST', 'customers', { name: 'x' }, op)).status, 403, 'başqa hesab eyni əməliyyat id-sini işlədə bilməz');
+  // rədd edilən əməliyyat yadda qalmır → düzəldilib yenidən göndərilə bilər
+  const op2 = { 'X-Op-Id': '44444444-4444-4444-8444-444444444444' };
+  assert.equal((await call(seller, 'POST', 'payments', { customer_id: c.id, amount: 0 }, op2)).status, 400);
+  assert.equal((await call(seller, 'POST', 'payments', { customer_id: c.id, amount: 1 }, op2)).status, 200);
+
+  // müştəri toqquşması: köhnə nüsxə üzərində dəyişiklik 409, force ilə yazılır
+  const before = await ok(seller, 'GET', `customers/${c.id}`);
+  await new Promise(r => setTimeout(r, 1100));
+  await ok(admin, 'PUT', `customers/${c.id}`, { name: before.name, address: before.address, zone_id: before.zone_id, note: 'ofis' });
+  const stale = { name: before.name, address: before.address, zone_id: before.zone_id, note: 'cihaz', base_updated_at: before.updated_at };
+  assert.equal((await call(seller, 'PUT', `customers/${c.id}`, stale)).status, 409, 'köhnə nüsxə üzərində dəyişiklik toqquşmadır');
+  assert.equal((await ok(seller, 'GET', `customers/${c.id}`)).note, 'ofis');
+  await ok(seller, 'PUT', `customers/${c.id}`, { ...stale, force: true });
+  assert.equal((await ok(seller, 'GET', `customers/${c.id}`)).note, 'cihaz');
+
+  // çatdırma toqquşması: artıq çatdırılmış sifarişə başqa cihazdan ikinci ödəniş yazılmır
+  assert.equal((await call(seller, 'POST', `orders/${o.id}/complete`, { paid: 5, pay_uuid: '55555555-5555-4555-8555-555555555555' })).status, 409);
+  assert.equal((await ok(seller, 'GET', `orders/${o.id}`)).paid, 10);
+
+  // oflayn nüsxə: sürücü yalnız öz zonasının müştərilərini və öz sifarişlərini alır
+  const snapS = await ok(seller, 'GET', 'sync'), snapD = await ok(driver, 'GET', 'sync');
+  assert.equal(snapS.customers.length, 2); assert(snapS.orders.length >= 2, 'satıcı bütün sifarişləri görür');
+  assert(snapD.customers.every(x => x.zone_id === zone.id), 'sürücü yalnız öz zonasını görür');
+  assert(snapD.orders.every(x => x.driver_id === drv.id), 'sürücü yalnız öz sifarişlərini görür');
+  assert.equal((await call(null, 'GET', 'sync')).status, 401);
+
+  // real vaxt: dəyişiklik onlayn cihazın uzun sorğusuna "data" hadisəsi kimi çatır
+  const poll = call(driver, 'GET', 'rtc/poll');
+  await new Promise(r => setTimeout(r, 300));
+  await ok(seller, 'POST', 'payments', { customer_id: c.id, amount: 1 });
+  const ev = (await poll).data.events;
+  assert(ev.some(e => e.type === 'data' && e.path === 'payments'), 'real vaxt hadisəsi gəlməlidir');
+
+  const ice = await ok(driver, 'GET', 'rtc/ice');
+  assert(ice.iceServers.length >= 1 && ice.iceServers[0].urls.length, 'ICE serverləri');
+  if (process.env.EXPECT_TURN) { const t = ice.iceServers[1]; assert(t && t.username && t.credential, 'TURN müvəqqəti parolu'); }
   console.log('BÜTÜN YOXLAMALAR KEÇDİ');
 })().catch(e => { console.error('XƏTA:', e.message); process.exit(1); });

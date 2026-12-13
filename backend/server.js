@@ -10,6 +10,7 @@ types.setTypeParser(20, v => parseInt(v, 10));   // bigint → number
 const PORT = +process.env.PORT || 3045;
 const WIALON_URL = process.env.WIALON_API_URL || 'https://hst-api.wialon.com';
 const WIALON_TOKEN = process.env.WIALON_TOKEN || '';
+const TURN_URLS = (process.env.TURN_URLS || '').split(',').map(x => x.trim()).filter(Boolean), TURN_SECRET = process.env.TURN_SECRET || '';
 const PUBLIC = path.join(__dirname, 'public'), RELEASES = path.join(__dirname, 'releases');
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, options: '-c timezone=Asia/Baku' });
 
@@ -246,6 +247,11 @@ on('POST', '/api/customers', 'customers_edit', async ({ body }) => {
 });
 on('PUT', '/api/customers/:id', 'customers_edit', async ({ body, p }) => {
   const f = customerFields(body);
+  // Toqquşma: cihaz dəyişikliyi köhnə nüsxə üzərində edibsə (oflayn) və müştəri o vaxtdan dəyişibsə — istifadəçi qərar verir (force)
+  if (body.base_updated_at && !body.force) {
+    const cur = await q1('SELECT updated_at FROM customers WHERE id = $1', [+p.id]);
+    if (cur && new Date(cur.updated_at) - new Date(body.base_updated_at) > 1000) throw new HttpError(409, 'Müştəri başqa cihazda dəyişdirilib');
+  }
   const zone = body.zone_id ? +body.zone_id : await detectZone(f.address);
   const r = await q1(
     `UPDATE customers SET name=$1, phone=$2, address=$3, address_url=$4, note=$5, canister_count=$6, zone_id=$7, updated_at=now()
@@ -256,6 +262,19 @@ on('PUT', '/api/customers/:id', 'customers_edit', async ({ body, p }) => {
 on('DELETE', '/api/customers/:id', 'customers_edit', async ({ p }) => {
   await q('UPDATE customers SET active = false, updated_at = now() WHERE id = $1', [+p.id]); // soft-delete
   return {};
+});
+
+// Oflayn nüsxə: istifadəçinin görməyə icazəsi olan müştərilər və yaxın günlərin sifarişləri (cihazda IndexedDB-də saxlanır)
+on('GET', '/api/sync', 'auth', async ({ u }) => {
+  const out = { at: new Date().toISOString(), inactive_days: +(await settingsObj()).inactive_days || 90, customers: [], orders: [] };
+  if (can(u, 'customers')) out.customers = await q(
+    `SELECT c.id, c.name, c.phone, c.address, c.address_url, c.note, c.zone_id, c.canister_count, c.last_order_at, c.updated_at, b.debt
+     FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active AND ($1::int IS NULL OR c.zone_id = $1) ORDER BY c.name`,
+    [zoneScope(u, null)]);
+  if (can(u, 'orders') || can(u, 'deliver')) out.orders = await q(
+    `${ORDER_SELECT} WHERE o.plan_date BETWEEN current_date - 14 AND current_date + 21 AND ($1::uuid IS NULL OR o.driver_id = $1) ORDER BY o.plan_date, o.id`,
+    [can(u, 'orders') ? null : u.id]);
+  return out;
 });
 
 // Sifarişlər
@@ -326,6 +345,11 @@ on('POST', '/api/orders/:id/complete', ['orders', 'deliver'], async ({ u, body, 
     if (!o) throw new HttpError(404, 'Sifariş tapılmadı');
     if (!can(u, 'orders') && o.driver_id !== u.id) throw new HttpError(403, 'Bu sifariş sizə aid deyil');
     if (o.status === 'cancelled') throw new HttpError(409, 'Sifariş ləğv edilib');
+    if (o.status === 'completed') { // eyni əməliyyatın təkrarı → ok; başqa cihaz artıq çatdırıbsa → toqquşma
+      const same = body.pay_uuid && (await x('SELECT 1 FROM payments WHERE client_uuid = $1', [body.pay_uuid]))[0];
+      if (same || !body.pay_uuid) return {};
+      throw new HttpError(409, 'Sifariş artıq başqa cihazda çatdırılıb');
+    }
     if (o.status === 'pending') { // təkrar göndərişdə (offline) ikinci dəfə tətbiq olunmur
       const { n } = (await x(
         `SELECT COALESCE(sum(i.qty), 0)::int AS n FROM order_items i JOIN products p ON p.id = i.product_id
@@ -493,6 +517,10 @@ const RTC_TYPES = ['invite', 'ringing', 'accept', 'decline', 'busy', 'offer', 'a
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Uzun sorğu: hadisə gələnədək (ən çox 25 san) gözləyir; eyni zamanda "onlayn" nişanıdır
+// Real vaxt: hər uğurlu dəyişiklikdən sonra onlayn cihazlara "məlumat dəyişdi" hadisəsi gedir — onlar ekranı dərhal yeniləyir
+function announce(pathname, by) {
+  for (const [id, p] of rtc) if (rtcOnline(id)) { p.queue.push({ type: 'data', path: pathname.slice(5), by, at: Date.now() }); p.wake?.(); }
+}
 on('GET', '/api/rtc/poll', 'auth', async ({ u }) => {
   const p = rtcPeer(u.id);
   p.wake?.(); // eyni istifadəçinin əvvəlki gözləyən sorğusu buraxılır
@@ -516,6 +544,15 @@ on('POST', '/api/rtc/signal', 'auth', async ({ u, body }) => {
   if (online || type !== 'invite') { p.queue.push({ from: u.id, name: u.name, type, call, data, at: Date.now() }); p.wake?.(); }
   if (p.queue.length > 300) p.queue.splice(0, 100);
   return { online };
+});
+// ICE serverləri. TURN_URLS və TURN_SECRET verilibsə (coturn, use-auth-secret) 12 saatlıq müvəqqəti TURN parolu qaytarılır.
+on('GET', '/api/rtc/ice', 'auth', async ({ u }) => {
+  const ice = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+  if (TURN_URLS.length && TURN_SECRET) {
+    const username = `${Math.floor(Date.now() / 1000) + 12 * 3600}:${u.id}`;
+    ice.push({ urls: TURN_URLS, username, credential: crypto.createHmac('sha1', TURN_SECRET).update(username).digest('base64') });
+  }
+  return { iceServers: ice };
 });
 on('GET', '/api/rtc/peers', 'auth', async ({ u }) => ({
   peers: (await q(`SELECT id, name, role, phone FROM staff WHERE active AND id <> $1 ORDER BY name`, [u.id])).map(s => ({ ...s, online: rtcOnline(s.id) })),
@@ -628,14 +665,16 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json',
   '.apk': 'application/vnd.android.package-archive' };
 
-const ASSET_V = Math.max(...['app.js', 'app.css'].map(f => fs.statSync(path.join(__dirname, 'public', f)).mtimeMs)).toString(36);
+const ASSET_FILES = ['app.css', ...fs.readdirSync(path.join(PUBLIC, 'js')).map(f => 'js/' + f)];
+const ASSET_V = Math.max(...ASSET_FILES.map(f => fs.statSync(path.join(PUBLIC, f)).mtimeMs)).toString(36);
 function serveFile(res, root, rel) {
   const file = path.join(root, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
   if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
   const ext = path.extname(file);
   if (path.basename(file) === 'index.html') { // Cloudflare .js/.css fayllarını 4 saat keşləyir → ünvana versiya əlavə olunur, HTML isə keşlənmir
-    const html = fs.readFileSync(file, 'utf8').replace(/(app\.(?:js|css))"/g, `$1?v=${ASSET_V}"`);
-    res.writeHead(200, { 'Content-Type': MIME[ext], 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    const html = fs.readFileSync(file, 'utf8').replace(/((?:app\.css|js\/[\w-]+\.js))"/g, `$1?v=${ASSET_V}"`);
+    res.writeHead(200, { 'Content-Type': MIME[ext], 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=()' });
     res.end(html);
     return true;
   }
@@ -706,7 +745,21 @@ async function handle(req, res) {
       try { ctx.body = raw.length ? JSON.parse(raw) : {}; } catch { bad('JSON səhvdir'); }
       if (!ctx.body || typeof ctx.body !== 'object') bad('JSON səhvdir');
     }
-    out = await route.fn(ctx);
+    // Təkrarın qarşısı: cihaz hər əməliyyata unikal X-Op-Id verir; eyni əməliyyat ikinci dəfə gələndə saxlanmış cavab qaytarılır
+    const op = req.method !== 'GET' && u && isUuid(req.headers['x-op-id']) ? req.headers['x-op-id'] : null;
+    if (op) {
+      const fresh = await q1('INSERT INTO ops (id, staff_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id', [op, u.id]);
+      if (!fresh) {
+        const old = await q1('SELECT staff_id, response FROM ops WHERE id = $1', [op]);
+        if (old.staff_id !== u.id) throw new HttpError(403, 'Əməliyyat başqa hesaba aiddir');
+        if (!old.response) throw new HttpError(503, 'Əməliyyat icra olunur — bir az sonra');
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Replayed': '1' });
+        return res.end(JSON.stringify(old.response));
+      }
+    }
+    try { out = await route.fn(ctx); } catch (e) { if (op) await q('DELETE FROM ops WHERE id = $1', [op]).catch(() => {}); throw e; }
+    if (op) await q('UPDATE ops SET response = $2 WHERE id = $1', [op, JSON.stringify(out ?? {})]);
+    if (req.method !== 'GET' && !/^\/api\/(rtc\/|login|logout)/.test(pathname)) announce(pathname, u?.id);
   }
   if (out && typeof out.csv === 'string') {
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="hesabat.csv"' });
@@ -758,7 +811,8 @@ async function cli(arg) {
 }
 
 if (process.argv[2]) cli(process.argv[2]).catch(e => { console.error(e); process.exit(1); });
-else http.createServer((req, res) => {
+else pool.query(`CREATE TABLE IF NOT EXISTS ops (id uuid PRIMARY KEY, staff_id uuid NOT NULL, response jsonb, at timestamptz NOT NULL DEFAULT now());
+  DELETE FROM ops WHERE at < now() - interval '45 days'`).catch(e => console.error('ops miqrasiyası', e.message)).then(() => http.createServer((req, res) => {
   handle(req, res).catch(e => {
     const status = e.status || (e.code === '22P02' ? 400 : 500); // 22P02: səhv id formatı
     if (status === 500) console.error(req.method, req.url, e);
@@ -766,4 +820,4 @@ else http.createServer((req, res) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: e.status ? e.message : status === 400 ? 'Sorğu səhvdir' : 'Server xətası' }));
   });
-}).listen(PORT, '127.0.0.1', () => console.log(`xanliqlar-app :${PORT}`));
+}).listen(PORT, '127.0.0.1', () => console.log(`xanliqlar-app :${PORT}`)));
