@@ -48,9 +48,10 @@ Sınaq quruluşu: `./gradlew assembleStaging` — emulyatordan `10.0.2.2:3046` �
 ## Real vaxt
 Hər dəyişiklikdən sonra server onlayn cihazlara hadisə göndərir (`/api/rtc/poll` uzun sorğusu) və açıq siyahılar özü yenilənir. Tətbiq arxa fonda açıqdırsa yeni sifariş və gələn zəng sistem bildirişi kimi görünür; tətbiq tam bağlıdırsa bildiriş gəlmir (push xidməti yoxdur).
 
-## Daxili zəng üçün TURN (istəyə görə)
-Standart halda yalnız STUN işləyir; iki tərəf də sərt mobil NAT arxasındadırsa zəng qurulmaya bilər. TURN serveri (coturn, `use-auth-secret`) qurulduqdan sonra `.env`-ə yazın:
-`TURN_URLS=turn:<server IP>:3478?transport=udp,turn:<server IP>:3478?transport=tcp` və `TURN_SECRET=<coturn static-auth-secret>` → `pm2 restart xanliqlar-app`. Server cihazlara 12 saatlıq müvəqqəti parol verir (`GET /api/rtc/ice`).
+## Daxili zəng üçün TURN
+Serverdə coturn işləyir (`systemctl status coturn`, ayar: `/etc/turnserver.conf`): 3478 portu (UDP və TCP), ötürmə portları UDP 49160–49400, yalnız ictimai ünvanlara ötürür (serverin daxili şəbəkəsi qadağandır). Sərt mobil NAT arxasındakı cihazlar zəngi onun üzərindən qurur.
+Tətbiqin `.env` faylında `TURN_URLS` və `TURN_SECRET` var; `TURN_SECRET` coturn-dakı `static-auth-secret` ilə eyni olmalıdır. Server cihazlara 12 saatlıq müvəqqəti parol verir (`GET /api/rtc/ice`). Açarı dəyişəndə hər iki faylı yeniləyin → `systemctl restart coturn && pm2 restart xanliqlar-app`.
+Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 
 ## Yoxlamalar
 - `node backend/zones.js` — zona tapma özünü-yoxlaması.
