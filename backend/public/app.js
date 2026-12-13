@@ -5,15 +5,6 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true"><use href="#${n}"/></svg>`;
-const ART = {
-  dash: 'overview', noticeOrder: 'orders', orders: 'orders', customers: 'customers', more: 'more', order: 'orders', newOrder: 'orders',
-  customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', debts: 'debt',
-  cash: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
-  talk: 'video', staff: 'staff', staffForm: 'staff', zones: 'zones', products: 'bottle', productForm: 'bottle', settings: 'settings',
-};
-const art = (name, fallback) => name
-  ? `<img class="art art-${name}" src="art/r105/${name}.webp" alt="" width="40" height="40" draggable="false">`
-  : ic(fallback, 'sm');
 const num = n => {
   const [a, b] = (Math.round((+n || 0) * 100) / 100).toFixed(2).split('.');
   return a.replace(/\B(?=(\d{3})+$)/g, ' ') + (b === '00' ? '' : '.' + b);
@@ -33,7 +24,8 @@ const overviewDate = date => {
 const dlabel = s => { const d = pd(s); return `${d.getDate()} ${MON[d.getMonth()]}`; };
 const tlabel = iso => { const d = new Date(iso); return `${d.getDate()} ${MON[d.getMonth()]} · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const daysAgo = iso => iso ? Math.floor((Date.now() - new Date(iso)) / 864e5) : null;
-const initials = n => String(n || '?').split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toLocaleUpperCase('az');
+// Adların əvvəlindəki müştəri kodu (rəqəm) baş hərflərə düşmür: "10 Rəşad Dizayner" → RD
+const initials = n => { const w = String(n || '?').split(/\s+/).filter(Boolean), t = w.filter(x => !/^\d/.test(x)); return (t.length ? t : w).slice(0, 2).map(x => x[0]).join('').toLocaleUpperCase('az'); };
 const uuid = () => {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -50,6 +42,53 @@ function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3200);
 }
+// Toxunuş əks-səsi: APK-da sistem haptikası (icazə tələb etmir), brauzerdə vibrasiya. 0 — toxunuş, 1 — uğur, 2 — xəbərdarlıq
+const haptic = (kind = 0) => { try { window.XanApp?.haptic ? XanApp.haptic(kind) : navigator.vibrate?.(kind ? [12, 40, 18] : 8); } catch { /* dəstəklənmir */ } };
+// Tema: sistem / açıq / tünd (Ayarlar-dan dəyişir)
+const THEME = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const pref = load('theme', 'system'), dark = pref === 'dark' || (pref === 'system' && THEME.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#090e16' : '#f1f3f6';
+  try { window.XanApp?.theme?.(dark ? 1 : 0); } catch { /* köhnə qabıq */ }
+}
+THEME.addEventListener('change', applyTheme); applyTheme();
+// Şaquli dartma: barmağı 1:1 izləyir (--y), buraxanda yer və sürətə görə qərar verilir
+function dragY(handle, target, { min = () => 0, max, start = () => 0, end }) {
+  handle.addEventListener('pointerdown', e => {
+    const y0 = e.clientY, base = start(); let y = base, t = e.timeStamp, v = 0;
+    handle.setPointerCapture(e.pointerId); target.classList.add('drag');
+    const move = ev => { const ny = Math.min(max(), Math.max(min(), base + ev.clientY - y0)); v = (ny - y) / Math.max(1, ev.timeStamp - t); y = ny; t = ev.timeStamp; target.style.setProperty('--y', y + 'px'); };
+    const up = () => { ['pointermove', 'pointerup', 'pointercancel'].forEach((n, i) => handle.removeEventListener(n, i ? up : move)); target.classList.remove('drag'); end(y, v); };
+    handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', up); handle.addEventListener('pointercancel', up);
+  });
+}
+// Alt vərəq (bildiriş, təsdiq, ad daxil etmə). Aşağı dartmaq, fon və "geri" bağlayır.
+function sheet(html, onClose) {
+  const d = document.createElement('dialog');
+  d.className = 'sheet'; d.innerHTML = '<div class="grab"></div>' + html;
+  d.shut = result => {
+    if (d.classList.contains('closing')) return;
+    d.classList.add('closing'); d.style.removeProperty('--y');
+    const done = () => { if (d.isConnected) { d.close(); d.remove(); } onClose?.(result); };
+    matchMedia('(prefers-reduced-motion: reduce)').matches ? done() : setTimeout(done, 220);
+  };
+  d.addEventListener('cancel', e => { e.preventDefault(); d.shut(); });
+  d.addEventListener('click', e => { const r = d.getBoundingClientRect(); if (e.target === d && (e.clientY < r.top || e.clientX < r.left || e.clientX > r.right)) d.shut(); });
+  dragY(d.querySelector('.grab'), d, { max: () => d.offsetHeight, end: (y, v) => (y > d.offsetHeight * .3 || v > .5) ? d.shut() : d.style.setProperty('--y', '0px') });
+  document.body.append(d); d.showModal();
+  return d;
+}
+const ask = (title, msg = '', ok = 'Bəli', danger = false) => new Promise(res => {
+  const d = sheet(`<h2>${esc(title)}</h2>${msg ? `<p class="msg">${esc(msg)}</p>` : ''}<div class="row2" style="margin-top:14px"><button class="btn ghost" data-r="0">Ləğv et</button><button class="btn ${danger ? 'danger' : 'primary'}" data-r="1">${esc(ok)}</button></div>`, r => res(!!r));
+  d.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) d.shut(b.dataset.r === '1'); });
+});
+const askText = (title, value = '') => new Promise(res => {
+  const d = sheet(`<h2>${esc(title)}</h2><form>${field('pin', 'Ad', inp('ask-text', value, 'required autocomplete="off"'))}<div class="row2" style="margin-top:14px"><button type="button" class="btn ghost" data-r="0">Ləğv et</button><button class="btn primary">Saxla</button></div></form>`, r => res(r || null));
+  d.querySelector('form').onsubmit = e => { e.preventDefault(); d.shut(d.querySelector('input').value.trim()); };
+  d.addEventListener('click', e => { if (e.target.closest('[data-r]')) d.shut(); });
+  d.querySelector('input').select();
+});
 
 // ── vəziyyət ────────────────────────────────────────────────────────────────
 const S = { token: localStorage.token || '', boot: load('boot', null), tab: null, stack: [], outbox: load('outbox', []), done: load('done', {}) };
@@ -130,26 +169,33 @@ function render() {
     if (!current()) return;
     const body = $('#app .body');
     if (!body) return;
-    if (body.getAttribute('aria-busy') === 'true') body.querySelector('.empty')?.remove();
+    if (body.getAttribute('aria-busy') !== 'true') return toast(e.message); // məzmun ekrandadır — yerində qalsın
+    const net = isNet(e);
     body.setAttribute('aria-busy', 'false');
-    body.insertAdjacentHTML('afterbegin', `<div class="empty" role="status">${esc(e.message)}</div>`);
+    body.innerHTML = `<div class="state" role="alert">${ic(net ? 'offline' : 'alert')}<b>${net ? 'İnternet bağlantısı yoxdur' : 'Yüklənmədi'}</b><p>${esc(net ? 'Bağlantını yoxlayıb yenidən cəhd edin.' : e.message)}</p><button class="btn tonal" data-act="retry">Yenidən cəhd et</button></div>`;
+    acts.retry = render; haptic(2);
   });
 }
 function go(name, arg) { S.stack.push({ name, arg }); history.pushState({}, ''); render(); }
 window.xanCloseOverlay = () => {
-  if ($('#notice-dialog')?.open) { closeNotices(); return true; }
+  const open = [...document.querySelectorAll('dialog.sheet[open]')].pop();
+  if (open) { open.shut(); return true; }
   if (!document.querySelector('.mapframe.full')) return false;
   GV.map?.exitFull?.(); UV.map?.exitFull?.();
   return true;
 };
 function back() { if (!window.xanCloseOverlay() && S.stack.length) history.back(); }
+const netBanner = () => $('#app .offline')?.toggleAttribute('hidden', navigator.onLine);
+addEventListener('offline', netBanner); addEventListener('online', netBanner);
 function setTab(name) { S.tab = name; S.stack = []; render(); }
 addEventListener('popstate', () => { S.stack.pop(); if (S.token && S.boot) render(); });
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
   const fn = acts[el.dataset.act];
-  if (fn) Promise.resolve(fn(el.dataset.arg, el)).catch(err => toast(err.message));
+  if (!fn) return;
+  if (el.matches('button, .chip, .tag, .lrow, .order')) haptic();
+  Promise.resolve(fn(el.dataset.arg, el)).catch(err => { haptic(2); toast(err.message); });
 });
 
 document.addEventListener('keydown', e => {
@@ -168,50 +214,52 @@ function focusActions(container) {
 function tabs() {
   const p = P(), t = [];
   if (p.reports) t.push(['dash', 'İcmal', 'home']);
-  if (p.orders || p.deliver) t.push(['orders', 'Sifarişlər', p.reports ? 'box' : 'home']);
+  if (p.orders || p.deliver) t.push(['orders', 'Sifarişlər', 'box']);
   if (p.customers) t.push(['customers', 'Müştərilər', 'user']);
   if (p.calls && !p.reports) t.push(['calls', 'Zəng', 'phone']);
   if (p.deliver && !p.orders) t.push(['cash', 'Kassa', 'wallet']);
   return [...t.slice(0, 4), ['more', 'Daha çox', 'menu']];
 }
 // Səhifə çərçivəsi. Kök tablarda alt naviqasiya, alt səhifələrdə "geri".
-function page({ title, body, foot = '', fab = '', a = {}, pending = false }) {
-  const sub = S.stack.length > 0, view = currentView();
+function page({ title, sub = '', body, foot = '', fab = '', a = {}, pending = false, flush: bleed = false }) {
+  const isSub = S.stack.length > 0, view = currentView();
   const root = $('#app'), key = `${view.name}:${typeof view.arg === 'object' ? view.arg?.id ?? '' : view.arg ?? ''}`;
   const changed = root.dataset.page !== key || root.dataset.pending === 'true';
   const scroll = !pending && !changed ? (root.querySelector('.body')?.scrollTop || 0) : 0;
-  root.dataset.page = key;
-  root.dataset.pending = String(pending);
+  // İrəli/geri keçid animasiyası; skelet tez əvəz olunanda animasiya qaldığı yerdən davam edir
+  const depth = S.stack.length, now = performance.now();
+  if (root.dataset.depth != null && +root.dataset.depth !== depth) page.nav = { dir: depth > +root.dataset.depth ? 'fwd' : 'bwd', at: now };
+  const nav = page.nav && now - page.nav.at < 220 ? page.nav : null;
+  root.dataset.page = key; root.dataset.pending = String(pending); root.dataset.depth = depth;
   const sync = S.outbox.length
     ? `<button class="sync" data-act="sync" aria-label="${S.outbox.length} göndərilməmiş əməliyyat">${ic('rotate', 'sm')}${S.outbox.length}</button>` : '';
   root.innerHTML = `
-    <header class="topbar">
-      <div class="brand">${sub ? `<button class="iconbtn back-button" data-act="back" aria-label="Geri">${ic('back')}</button>`
-        : '<span class="mark"><img src="logo.png" alt="" width="34" height="32"></span>'}<span class="wm">Xanlıqlar</span></div>
-      <div class="topbar-actions">${sync}<button class="iconbtn notice-toggle" id="notice-toggle" data-act="notices" aria-label="Bildirişlər" aria-haspopup="dialog">
+    <header class="topbar${isSub ? ' sub' : ''}">
+      ${isSub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button>` : '<span class="mark"><img src="logo.png" alt="" width="28" height="26"></span>'}
+      <h1 id="screen-title">${title}${sub ? `<small>${sub}</small>` : ''}</h1>
+      <div class="topbar-actions">${sync}${fab}<button class="iconbtn notice-toggle" id="notice-toggle" data-act="notices" aria-label="Bildirişlər" aria-haspopup="dialog">
         ${ic('bell')}<span class="notice-count" id="notice-count" aria-hidden="true" hidden></span>
       </button></div>
     </header>
-    <main class="body${changed && !pending ? ' page-enter' : ''}" aria-labelledby="screen-title" aria-busy="${pending}">
-      <div class="screen-head">${view.name !== 'dash' ? `<span class="screen-art">${art(ART[view.name], 'home')}</span>` : ''}<h1 id="screen-title">${title}</h1>${fab ? `<div class="screen-actions">${fab}</div>` : ''}</div>
-      ${body}
-    </main>
+    <div class="offline" role="status" ${navigator.onLine ? 'hidden' : ''}>${ic('offline', 'sm')}İnternet yoxdur — saxlanmış məlumat göstərilir</div>
+    <main class="body${bleed ? ' flush' : ''}${nav ? ' ' + nav.dir : ''}" ${nav ? `style="animation-delay:-${Math.round(now - nav.at)}ms"` : ''} aria-labelledby="screen-title" aria-busy="${pending}">${body}</main>
     ${foot ? `<div class="foot">${foot}</div>` : ''}
-    ${sub ? '' : `<nav class="nav" aria-label="Əsas menyu">${tabs().map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}" ${S.tab === id ? 'class="on" aria-current="page"' : ''}><span class="nav-icon">${art(ART[id], icon)}</span><span>${label}</span></button>`).join('')}</nav>`}`;
+    ${isSub ? '' : `<nav class="nav" aria-label="Əsas menyu">${tabs().map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}" ${S.tab === id ? 'class="on" aria-current="page"' : ''}><span class="nav-icon">${ic(icon)}</span><span>${label}</span></button>`).join('')}</nav>`}`;
   acts = { back, tab: setTab, notices: showNotices, sync: async () => { await flush(); render(); toast(S.outbox.length ? 'Hələ internet yoxdur' : 'Hamısı göndərildi'); }, ...a };
   if (scroll) root.querySelector('.body').scrollTop = scroll;
   focusActions(root);
   paintNotices();
 }
-const loading = title => page({ title, pending: true, body: '<div class="empty" role="status">Yüklənir…</div>' });
+const SK = '<div class="sk" role="status" aria-label="Yüklənir"><i class="h"></i>' + '<div class="r"><i></i><div><i></i><i></i></div></div>'.repeat(6) + '</div>';
+const loading = (title, flush = false) => page({ title, pending: true, flush, body: flush ? '' : SK });
 const field = (icon, label, inner, extra = '', cls = '') => `<label class="field ${cls}"><span class="ic">${ic(icon, 'sm')}</span><div class="t"><small>${label}</small>${inner}</div>${extra}</label>`;
 const inp = (id, val = '', attrs = '') => `<input id="${id}" value="${esc(val)}" ${attrs}>`;
 const sel = (id, opts, val, first) => `<select id="${id}">${first != null ? `<option value="">${first}</option>` : ''}${opts.map(o => `<option value="${esc(o.id)}" ${String(o.id) === String(val ?? '') ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
 const val = id => $('#' + id).value.trim();
-const chev = ic('chev', 'sm').replace('class="i sm"', 'class="i sm" style="color:var(--faint)"');
+const chev = ic('chev', 'sm'), next = ic('next', 'sm');
 const zonesActive = () => S.boot.zones.filter(z => z.active);
-const lrow = (av, title, sub, right, act, arg, avStyle = '') => `<div class="lrow" ${act ? `data-act="${act}" data-arg="${esc(arg)}"` : ''}><span class="av" style="${avStyle}">${av}</span><div class="mn"><b>${esc(title)}</b><small>${esc(sub)}</small></div>${right}</div>`;
-async function busy(el, fn) { el.disabled = true; try { await fn(); } finally { el.disabled = false; } }
+const lrow = (av, title, sub, right, act, arg, avCls = '') => `<div class="lrow" ${act ? `data-act="${act}" data-arg="${esc(arg)}"` : ''}><span class="av ${avCls}">${av}</span><div class="mn"><b>${esc(title)}</b><small>${esc(sub)}</small></div>${right}</div>`;
+async function busy(el, fn) { el.disabled = true; el.classList.add('busy'); try { await fn(); } finally { el.disabled = false; el.classList.remove('busy'); } }
 
 // ── bildirişlər ─────────────────────────────────────────────────────────────
 const notices = { owner: '', items: [], read: new Set(), loaded: false, error: '', inflight: null };
@@ -243,12 +291,12 @@ function paintNotices() {
   const list = $('#notice-list');
   if (!list) return;
   const active = document.activeElement?.dataset.noticeKey;
-  const icon = { order: 'orders', missed: 'phone', release: 'settings', queue: 'wallet' };
+  const icon = { order: 'box', missed: 'phone', release: 'dl', queue: 'rotate' };
   list.innerHTML = items.length ? items.map(item => `
     <button type="button" class="notice-row${notices.read.has(item.key) ? '' : ' unread'}" data-notice-key="${esc(item.key)}">
-      <span class="notice-art">${art(icon[item.kind], 'bell')}</span>
+      <span class="av">${ic(icon[item.kind] || 'bell', 'sm')}</span>
       <span class="notice-copy"><strong>${esc(item.label)}</strong><small>${esc(item.detail)}${item.at ? ' · ' + esc(tlabel(item.at)) : ''}</small></span>
-      ${ic('forward', 'sm')}
+      ${next}
     </button>`).join('') : `<p class="notice-empty">${esc(notices.error || (notices.loaded ? 'Hələ bildiriş yoxdur.' : 'Bildirişlər yüklənir…'))}</p>`;
   $('#notice-mark').hidden = !count;
   if (active) [...list.children].find(child => child.dataset.noticeKey === active)?.focus();
@@ -289,14 +337,7 @@ async function syncNotices() {
 function closeNotices(after) {
   const dialog = $('#notice-dialog');
   if (!dialog?.open || dialog.classList.contains('closing')) return false;
-  dialog.classList.add('closing');
-  const finish = () => {
-    if (!dialog.isConnected) return;
-    dialog.close(); dialog.remove(); $('#notice-toggle')?.focus();
-    after?.();
-  };
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
-  else setTimeout(finish, 155);
+  dialog.after = after; dialog.shut();
   return true;
 }
 
@@ -312,26 +353,17 @@ function openNotice(item) {
 
 function showNotices() {
   if ($('#notice-dialog')?.open) return;
-  const dialog = document.createElement('dialog');
-  dialog.id = 'notice-dialog'; dialog.className = 'notice-dialog'; dialog.setAttribute('aria-labelledby', 'notice-title');
-  dialog.innerHTML = `<div class="notice-head"><h2 id="notice-title">Bildirişlər</h2>
-      <button class="iconbtn notice-close" type="button" data-notice-control="close" aria-label="Bağla" autofocus>${ic('close')}</button>
-    </div><div id="notice-list" class="notice-list"></div>
-    <button class="notice-mark" id="notice-mark" type="button" data-notice-control="read" hidden>Hamısını oxunmuş et</button>`;
-  dialog.addEventListener('cancel', e => { e.preventDefault(); closeNotices(); });
+  const dialog = sheet(`<h2 id="notice-title">Bildirişlər</h2><div id="notice-list" class="notice-list"></div>
+    <button class="btn ghost sm" id="notice-mark" type="button" data-notice-control="read" hidden>Hamısını oxunmuş et</button>`,
+    () => { $('#notice-toggle')?.focus(); dialog.after?.(); });
+  dialog.id = 'notice-dialog'; dialog.setAttribute('aria-labelledby', 'notice-title');
   dialog.addEventListener('click', e => {
-    if (e.target.closest('[data-notice-control="close"]')) return closeNotices();
     if (e.target.closest('[data-notice-control="read"]')) return readNotices(noticeItems().map(item => item.key));
     const key = e.target.closest('[data-notice-key]')?.dataset.noticeKey;
     const item = noticeItems().find(row => row.key === key);
-    if (item) return openNotice(item);
-    if (e.target !== dialog) return;
-    const r = dialog.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeNotices();
+    if (item) openNotice(item);
   });
-  document.body.append(dialog);
   paintNotices();
-  dialog.showModal();
   syncNotices();
 }
 
@@ -342,14 +374,15 @@ views.login = () => {
   delete $('#app').dataset.pending;
   $('#app').innerHTML = `
     <form class="login" id="lf">
-      <img src="logo.png" alt="Qazax Xanlıqlar" width="132" height="121" style="display:block;margin:0 auto 6px">
-      <h1>Hesabınıza daxil olun</h1>
-      <label class="inp">${ic('at', 'sm')}<input id="login" aria-label="Login" placeholder="Login" autocomplete="username" autocapitalize="none" required></label>
-      <label class="inp">${ic('lock', 'sm')}<input id="password" aria-label="Parol" type="password" placeholder="Parol" autocomplete="current-password" required></label>
-      <div class="err" id="err" role="status"></div>
+      <span class="logo"><img src="logo.png" alt="Qazax Xanlıqlar" width="70" height="64"></span>
+      <h1>Xanlıqlar</h1>
+      <p>Çatdırılma və sürücülərin idarəsi</p>
+      ${field('at', 'Login', '<input id="login" autocomplete="username" autocapitalize="none" required>')}
+      ${field('lock', 'Parol', '<input id="password" type="password" autocomplete="current-password" required>', `<button type="button" class="iconbtn" id="pw-eye" aria-label="Parolu göstər" aria-pressed="false">${ic('eye')}</button>`)}
+      <div class="err" id="err" role="alert"></div>
       <button class="btn primary" id="lb">Daxil ol</button>
-      <div class="roleflags"><span class="rf">${art('transit', 'truck')}Sürücü</span><span class="rf">${art('customers', 'user')}Satıcı</span><span class="rf">${art('staff', 'shield')}Super admin</span></div>
     </form>`;
+  $('#pw-eye').onclick = e => { const p = $('#password'), show = p.type === 'password'; p.type = show ? 'text' : 'password'; e.currentTarget.setAttribute('aria-pressed', show); };
   $('#lf').onsubmit = async e => {
     e.preventDefault();
     await busy($('#lb'), async () => {
@@ -357,7 +390,7 @@ views.login = () => {
         const r = await http('POST', 'login', { login: val('login'), password: $('#password').value });
         S.token = r.token; localStorage.token = r.token;
         await start();
-      } catch (err) { $('#err').textContent = isNet(err) ? 'İnternet bağlantısı yoxdur' : err.message; }
+      } catch (err) { haptic(2); $('#err').textContent = isNet(err) ? 'İnternet bağlantısı yoxdur' : err.message; }
     });
   };
 };
@@ -368,11 +401,10 @@ const ostatus = o => S.done[o.id] && o.status === 'pending' ? 'completed' : o.st
 const itemsText = o => (o.items || []).map(i => `${i.name} × ${i.qty}`).join(', ');
 const BADGE = { pending: '<span class="badge wait">Gözləyir</span>', completed: `<span class="badge done">Çatdı</span>`, cancelled: '<span class="badge cancel">Ləğv</span>' };
 const orderCard = o => `
-  <div class="card order" data-act="order" data-arg="${o.id}">
-    <div class="top"><div><div class="who">${esc(o.customer_name)} <span class="id num">· ${o.id}</span></div>
-      <div class="prod">${ic('drop', 'sm').replace('class="i sm"', 'class="i sm" style="color:var(--green)"')}${esc(itemsText(o))} · <b class="num">${m(o.total_amount)}</b></div></div>${BADGE[ostatus(o)]}</div>
-    <div class="route"><div class="stop"><span class="mk"></span>${esc(o.address || 'Ünvan yoxdur')}</div>
-      ${P().orders ? `<div class="stop" style="color:var(--muted);font-size:12px"><span class="mk" style="border-color:var(--line)"></span>${esc(o.driver_name || 'Sürücü təyin edilməyib')} · ${esc(zn(o.zone_id))}</div>` : ''}</div>
+  <div class="order" data-act="order" data-arg="${o.id}">
+    <div class="top"><div class="who">${esc(o.customer_name)} <span class="id num">#${o.id}</span></div>${BADGE[ostatus(o)]}</div>
+    <div class="prod"><span>${esc(itemsText(o))}</span><b class="num">${m(o.total_amount)}</b></div>
+    <div class="addr">${ic('pin')}<span>${esc(o.address || 'Ünvan yoxdur')}${P().orders ? ` · ${esc(o.driver_name || 'sürücü təyin edilməyib')} · ${esc(zn(o.zone_id))}` : ''}</span></div>
   </div>`;
 views.orders = async (_, current) => {
   const d = pd(OV.day), mon = addDays(OV.day, -((d.getDay() + 6) % 7)), sun = addDays(mon, 6);
@@ -391,19 +423,20 @@ function paintOrderWeek(mon, sun) {
   const dayLive = dayRows.filter(o => ostatus(o) !== 'cancelled');
   page({
     title: 'Sifarişlər',
+    sub: `${esc(U().name)} · bu gün ${live.filter(o => o.plan_date === today()).length} sifariş`,
     body: `
-      <div class="card hello"><span class="ava">${U().role === 'driver' ? art('transit', 'truck') : art('customers', 'user')}</span>
-        <div><b>Salam, ${esc(U().name)}</b><div class="sub">${esc(ROLE[U().role])}${U().zone_id ? ' · ' + esc(zn(U().zone_id)) : ''} · <b class="num" style="color:var(--green-ink)">${live.filter(o => o.plan_date === today()).length}</b> sifariş bu gün</div></div></div>
-      <div class="sec order-week"><h2>Həftəlik plan</h2><div class="weeknav"><button data-act="week" data-arg="-7" aria-label="Əvvəlki həftə">‹</button><span>${pd(mon).getMonth() === pd(sun).getMonth() ? pd(mon).getDate() + '–' + dlabel(sun) : dlabel(mon) + ' – ' + dlabel(sun)}</span><button data-act="week" data-arg="7" aria-label="Növbəti həftə">›</button></div></div>
-      <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i); return `<button type="button" class="day ${day === OV.day ? 'on' : ''}" data-act="day" data-arg="${day}" aria-pressed="${day === OV.day}" aria-label="${overviewDate(day)}"><small>${DOW[pd(day).getDay()]}</small><span class="d num">${pd(day).getDate()}</span><span class="n num">${live.filter(o => o.plan_date === day).length}</span></button>`; }).join('')}</div>
-      <div class="tiles">
-        <div class="tile"><div class="lbl">${ic('box', 'sm')}Çatdırılan</div><div class="v num">${cnt('completed')}<span class="c">/${dayLive.length}</span></div></div>
-        <div class="tile"><div class="lbl">${ic('wallet', 'sm')}Yığılan</div><div class="v num">${num(dayRows.reduce((s, o) => s + o.paid, 0))} <span class="c">₼</span></div></div>
-      </div>
-      ${P().orders ? `<div class="filters" style="margin-top:12px">${sel('fdriver', S.boot.drivers, OV.driver, 'Sürücülər')}${sel('fzone', zonesActive(), OV.zone, 'Bütün zonalar')}</div>` : ''}
-      <div class="chips order-status" aria-label="Sifariş statusu">${[['pending', 'Gözləyən'], ['completed', 'Çatdırılıb'], ['cancelled', 'Ləğv']].map(([k, l]) => `<button type="button" class="chip ${OV.status === k ? 'on' : ''}" data-act="status" data-arg="${k}" aria-pressed="${OV.status === k}"><span>${l}</span><span class="ct num">${cnt(k)}</span></button>`).join('')}</div>
-      ${shown.map(orderCard).join('') || '<div class="empty">Bu gün üçün sifariş yoxdur</div>'}`,
-    fab: `<button class="fab" data-act="new" aria-label="Yeni sifariş">${ic('plus', 'sm')}<span>Yeni</span></button>`,
+      <div class="sec"><h2 class="num">${pd(mon).getMonth() === pd(sun).getMonth() ? pd(mon).getDate() + '–' + dlabel(sun) : dlabel(mon) + ' – ' + dlabel(sun)}</h2>
+        <div class="weeknav"><button data-act="week" data-arg="-7" aria-label="Əvvəlki həftə">${ic('back', 'sm')}</button><button data-act="week" data-arg="7" aria-label="Növbəti həftə">${next}</button></div></div>
+      <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i), n = live.filter(o => o.plan_date === day).length; return `<button type="button" class="day${day === OV.day ? ' on' : ''}${day === today() ? ' today' : ''}" data-act="day" data-arg="${day}" aria-pressed="${day === OV.day}" aria-label="${overviewDate(day)}, ${n} sifariş"><small>${DOW[pd(day).getDay()]}</small><span class="d num">${pd(day).getDate()}</span><span class="n num">${n || ''}</span></button>`; }).join('')}</div>
+      <h2 class="group">${overviewDate(OV.day)}</h2>
+      <dl class="ledger">
+        <div class="wrap"><dt>Çatdırılan</dt><dd class="num">${cnt('completed')} / ${dayLive.length}</dd><div class="progress"><i style="width:${dayLive.length ? cnt('completed') / dayLive.length * 100 : 0}%"></i></div></div>
+        <div><dt>Yığılan</dt><dd class="num">${m(dayRows.reduce((s, o) => s + o.paid, 0))}</dd></div>
+      </dl>
+      ${P().orders ? `<div class="filters" style="margin-top:12px">${sel('fdriver', S.boot.drivers, OV.driver, 'Bütün sürücülər')}${sel('fzone', zonesActive(), OV.zone, 'Bütün zonalar')}</div>` : ''}
+      <div class="seg" aria-label="Sifariş statusu">${[['pending', 'Gözləyən'], ['completed', 'Çatdırılıb'], ['cancelled', 'Ləğv']].map(([k, l]) => `<button type="button" class="chip ${OV.status === k ? 'on' : ''}" data-act="status" data-arg="${k}" aria-pressed="${OV.status === k}"><span>${l}</span><span class="ct num">${cnt(k)}</span></button>`).join('')}</div>
+      ${shown.length ? `<div class="card list">${shown.map(orderCard).join('')}</div>` : `<div class="state">${ic('box')}<b>Sifariş yoxdur</b><p>Bu gün üçün bu statusda sifariş yoxdur.</p></div>`}`,
+    fab: `<button class="topact" data-act="new" aria-label="Yeni sifariş">${ic('plus', 'sm')}<span>Yeni</span></button>`,
     a: {
       day: v => { OV.day = v; paintOrderWeek(mon, sun); }, week: v => { OV.day = addDays(OV.day, +v); render(); },
       status: v => { OV.status = v; paintOrderWeek(mon, sun); }, new: () => go('newOrder', {}),
@@ -427,33 +460,33 @@ views.order = o => {
   page({
     title: `Sifariş <b class="num">#${o.id}</b>`,
     body: `
-      <div class="card"><div class="who" style="font-size:16px;font-weight:800">${esc(o.customer_name)}</div>
-        <div class="prod" style="margin:3px 0 12px;font-size:12.5px;color:var(--muted)">${esc(o.address || 'Ünvan yoxdur')}</div>
-        <div class="row2"><a class="btn ghost block" style="font-size:13.5px;padding:11px;text-decoration:none" href="tel:${esc(o.phone)}">${ic('phone', 'sm')}Zəng</a>
-          <a class="btn ghost block" style="font-size:13.5px;padding:11px;text-decoration:none" href="${esc(mapUrl(o))}" target="_blank" rel="noopener">${ic('map', 'sm')}Yol göstər</a></div></div>
+      <div class="card who-card"><div class="head"><div class="name">${esc(o.customer_name)}</div>${BADGE[st]}</div>
+        <div class="sub">${esc(o.address || 'Ünvan yoxdur')}</div>
+        <div class="row2"><a class="btn tonal sm" href="tel:${esc(o.phone)}">${ic('phone', 'sm')}Zəng</a>
+          <a class="btn ghost sm" href="${esc(mapUrl(o))}" target="_blank" rel="noopener">${ic('map', 'sm')}Yol göstər</a></div></div>
       <div class="card">
         ${(o.items || []).map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('')}
         ${pending && canisters ? `<div class="line"><span class="k">Boş bidon qaytarıldı</span><span class="stepper"><button data-act="ret" data-arg="-1">−</button><b class="num">${X.returned}</b><button data-act="ret" data-arg="1">+</button></span></div>` : ''}
         ${oldDebt ? `<div class="line"><span class="k">Köhnə borc</span><span class="v debt num">+${m(oldDebt)}</span></div>` : ''}
         <div class="total"><span class="k">${pending ? 'Ödəniləcək' : 'Sifariş məbləği'}</span><span class="v num">${m(pending ? o.total_amount + oldDebt : o.total_amount)}</span></div>
-        ${!pending && st !== 'cancelled' ? `<div class="line" style="border-top:1px dashed var(--line);margin-top:10px"><span class="k">Ödənilib</span><span class="v num">${m(o.paid)}</span></div>` : ''}
+        ${!pending && st !== 'cancelled' ? `<div class="line" style="margin-top:8px"><span class="k">Ödənilib</span><span class="v num">${m(o.paid)}</span></div>` : ''}
       </div>
-      ${o.note ? `<div class="card"><div class="k" style="font-size:12px;color:var(--muted)">Qeyd</div>${esc(o.note)}</div>` : ''}
+      ${o.note ? `<div class="card"><div class="kv"><span>Qeyd</span><b>${esc(o.note)}</b></div></div>` : ''}
       ${pending && (P().deliver || P().orders) ? `
-        <div class="eyebrow">ÖDƏNİŞ</div>
+        <h2 class="group">Ödəniş</h2>
         ${field('coin', 'Alınan məbləğ (₼)', inp('paid', o.total_amount, 'type="number" inputmode="decimal" min="0" step="0.01"'))}
-        <div class="chips wrap" style="margin:0 1px 10px">
+        <div class="chips wrap" style="margin:0 0 10px">
           <span class="chip" data-act="amt" data-arg="${o.total_amount}">Sifariş: ${m(o.total_amount)}</span>
           ${oldDebt ? `<span class="chip" data-act="amt" data-arg="${o.total_amount + oldDebt}">Borcla: ${m(o.total_amount + oldDebt)}</span>` : ''}
           <span class="chip" data-act="amt" data-arg="0">Borc kimi yaz</span></div>
-        <div class="chips" style="margin:0 1px 4px">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<span class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}">${l}</span>`).join('')}</div>` : ''}
+        <div class="seg">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<button type="button" class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}" aria-pressed="${X.method === k}">${l}</button>`).join('')}</div>` : ''}
       ${pending && P().orders ? `
-        <div class="eyebrow">İDARƏ</div>
+        <h2 class="group">İdarə</h2>
         ${field('truck', 'Sürücü', sel('odriver', S.boot.drivers, o.driver_id, 'Təyin edilməyib'), chev)}
         ${field('cal', 'Plan günü', inp('odate', o.plan_date, 'type="date"'))}
-        <div class="row2"><button class="btn ghost" data-act="save">Dəyişikliyi saxla</button><button class="btn ghost" style="color:var(--red);border-color:#f3cfcb" data-act="cancel">Ləğv et</button></div>` : ''}
+        <div class="row2"><button class="btn ghost" data-act="save">Dəyişikliyi saxla</button><button class="btn danger" data-act="cancel">Ləğv et</button></div>` : ''}
       ${st === 'cancelled' && P().orders ? `<button class="btn ghost" data-act="reopen" style="margin-top:12px">Sifarişi bərpa et</button>` : ''}`,
-    foot: pending && (P().deliver || P().orders) ? `<button class="btn primary" style="box-shadow:none" data-act="deliver">${ic('check', 'sm')}Çatdırıldı</button>` : '',
+    foot: pending && (P().deliver || P().orders) ? `<button class="btn primary" data-act="deliver">${ic('check', 'sm')}Çatdırıldı</button>` : '',
     a: {
       ret: v => { const keep = $('#paid')?.value; X.returned = Math.max(0, X.returned + +v); render(); if (keep != null) $('#paid').value = keep; },
       amt: v => { $('#paid').value = v; },
@@ -462,11 +495,11 @@ views.order = o => {
         const paid = parseFloat($('#paid').value || '0');
         if (!(paid >= 0)) return toast('Məbləğ səhvdir');
         const r = await send('POST', `orders/${o.id}/complete`, { paid, method: X.method, returned: X.returned, pay_uuid: uuid() }, true);
-        if (r.queued) { S.done[o.id] = 1; store('done', S.done); } else toast('Sifariş tamamlandı');
+        haptic(1); if (r.queued) { S.done[o.id] = 1; store('done', S.done); } else toast('Sifariş tamamlandı');
         back();
       }),
       save: async () => { await send('PUT', `orders/${o.id}`, { driver_id: val('odriver') || null, plan_date: val('odate') }); toast('Saxlanıldı'); back(); },
-      cancel: async () => { if (confirm('Sifariş ləğv edilsin?')) { await send('PUT', `orders/${o.id}`, { status: 'cancelled' }); back(); } },
+      cancel: async () => { if (await ask('Sifariş ləğv edilsin?', 'Sifarişi sonra bərpa etmək olar.', 'Ləğv et', true)) { await send('PUT', `orders/${o.id}`, { status: 'cancelled' }); back(); } },
       reopen: async () => { await send('PUT', `orders/${o.id}`, { status: 'pending' }); back(); },
     },
   });
@@ -482,16 +515,16 @@ views.newOrder = N => {
   page({
     title: 'Yeni sifariş',
     body: `
-      <div class="eyebrow">MÜŞTƏRİ</div>
+      <h2 class="group">Müştəri</h2>
       <div data-act="pick">${field('user', 'Müştəri', `<b>${c ? `${esc(c.name)} · ${c.id}` : 'Müştəri seçin'}</b>`, `<span class="tag">${c ? 'dəyiş' : 'seç'}</span>`)}</div>
       ${c ? field('pin', 'Zona', sel('nzone', zonesActive(), N.zone, 'Zonasız'), c.zone_id && String(N.zone) === String(c.zone_id) ? '<span class="tag">avtomatik</span>' : chev, 'auto') : ''}
-      <div class="eyebrow">SİFARİŞ</div>
+      <h2 class="group">Sifariş</h2>
       ${prods.map(p => field('drop', `${m(p.price)}`, `<b>${esc(p.name)}</b>`, `<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1">−</button><b class="num">${N.items[p.id] || 0}</b><button type="button" data-act="qty" data-arg="${p.id}:1">+</button></span>`)).join('')}
       ${field('cal', 'Plan günü', inp('ndate', N.date, 'type="date"'))}
-      ${P().orders ? `<div class="eyebrow">SÜRÜCÜ</div>${field('truck', 'Sürücü', sel('ndriver', S.boot.drivers.map(d => ({ id: d.id, name: `${d.name} · ${zn(d.zone_id)}` })), N.driver, 'Avtomatik — zonaya görə'), N.driver ? chev : '<span class="tag">avtomatik</span>', N.driver ? '' : 'auto')}` : ''}
+      ${P().orders ? `<h2 class="group">Sürücü</h2>${field('truck', 'Sürücü', sel('ndriver', S.boot.drivers.map(d => ({ id: d.id, name: `${d.name} · ${zn(d.zone_id)}` })), N.driver, 'Avtomatik (zonaya görə)'), chev, N.driver ? '' : 'auto')}` : ''}
       ${field('callout', 'Qeyd', inp('nnote', N.note, 'placeholder="İstəyə görə"'))}
-      <div class="total" style="padding:14px 2px 4px"><span class="k">Yekun</span><span class="v num">${m(total)}</span></div>`,
-    foot: `<button class="btn primary" style="box-shadow:none" data-act="create">${ic('check', 'sm')}${P().orders ? 'Yarat və sürücüyə göndər' : 'Sifarişi yarat'}</button>`,
+      <div class="total" style="margin:16px 2px 4px"><span class="k">Yekun</span><span class="v num">${m(total)}</span></div>`,
+    foot: `<button class="btn primary" data-act="create">${ic('check', 'sm')}${P().orders ? 'Yarat və sürücüyə göndər' : 'Sifarişi yarat'}</button>`,
     a: {
       pick: () => { keep(); go('pick', N); },
       qty: v => { keep(); const [id, d] = v.split(':'); N.items[id] = Math.max(0, (N.items[id] || 0) + +d); render(); },
@@ -512,7 +545,7 @@ views.newOrder = N => {
 
 // Müştəri seçimi (yeni sifariş üçün)
 views.pick = N => {
-  page({ title: 'Müştəri seç', body: `<div class="search">${ic('search', 'sm')}<input id="pq" placeholder="Ad, telefon və ya nömrə" autofocus></div><div class="card" id="plist"><div class="empty">Axtarmaq üçün yazın</div></div>`,
+  page({ title: 'Müştəri seç', body: `<div class="search">${ic('search', 'sm')}<input id="pq" placeholder="Ad, telefon və ya nömrə" autofocus></div><div class="card list" id="plist"><div class="empty">Axtarmaq üçün yazın</div></div>`,
     a: { choose: id => { N.customer = views.pick.rows.find(c => c.id === +id); N.zone = undefined; back(); } } });
   const search = async () => {
     const input = $('#pq'), query = input.value.trim();
@@ -527,11 +560,11 @@ views.pick = N => {
 
 // ── müştərilər ──────────────────────────────────────────────────────────────
 const CV = { q: '', filter: '', zone: '', rows: [], counts: {} };
-const debtCell = d => d > 0 ? `<span class="rt debt num">${m(d)}</span>` : `<span class="rt num" style="color:var(--green-ink)">${m(Math.max(0, d))}</span>`;
+const debtCell = d => d > 0 ? `<span class="rt debt num">${m(d)}<small>borc</small></span>` : next;
 const custRow = c => lrow(esc(initials(c.name)), c.name, `${c.phone || 'telefon yoxdur'} · ${zn(c.zone_id)}`, debtCell(c.debt), 'cust', c.id);
 function fillCustomers() {
   const el = $('#clist');
-  if (el) el.innerHTML = (CV.rows.map(custRow).join('') || '<div class="empty">Müştəri tapılmadı</div>') + (CV.end ? '' : `<button class="btn ghost" data-act="more" style="margin-top:10px">Daha çox</button>`);
+  if (el) el.innerHTML = (CV.rows.map(custRow).join('') || '<div class="empty">Müştəri tapılmadı</div>') + (CV.end ? '' : `<button class="btn ghost sm" data-act="more" style="margin:10px 0 12px">Daha çox göstər</button>`);
   focusActions(el);
 }
 async function loadCustomers(more, current) {
@@ -548,10 +581,10 @@ views.customers = async (_, current) => {
   page({
     title: 'Müştərilər',
     body: `<div class="search">${ic('search', 'sm')}<input id="cq" placeholder="Ad və ya telefon axtar…" value="${esc(CV.q)}"></div>
-      <div class="chips customer-status" aria-label="Müştəri statusu">${[['', 'Hamısı', CV.counts.total], ['debt', 'Borclu', CV.counts.debt], ['paid', 'Borcsuz', CV.counts.total - CV.counts.debt], ['inactive', 'Passiv', CV.counts.inactive]].map(([k, l, n]) => `<button type="button" class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}" aria-pressed="${CV.filter === k}"><span>${l}</span><span class="ct num">${n ?? ''}</span></button>`).join('')}</div>
-      ${U().role === 'driver' && U().zone_id ? '' : `<div class="filters" style="margin-bottom:10px">${sel('czone', zonesActive(), CV.zone, 'Bütün zonalar')}</div>`}
-      <div class="card" id="clist"></div>`,
-    fab: P().customers_edit ? `<button class="fab" style="${S.stack.length ? 'bottom:20px' : ''}" data-act="add" aria-label="Yeni müştəri">${ic('plus', 'sm')}<span>Yeni</span></button>` : '',
+      <div class="seg" aria-label="Müştəri statusu">${[['', 'Hamısı', CV.counts.total], ['debt', 'Borclu', CV.counts.debt], ['paid', 'Borcsuz', CV.counts.total - CV.counts.debt], ['inactive', 'Passiv', CV.counts.inactive]].map(([k, l, n]) => `<button type="button" class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}" aria-pressed="${CV.filter === k}"><span>${l}</span><span class="ct num">${n ?? ''}</span></button>`).join('')}</div>
+      ${U().role === 'driver' && U().zone_id ? '' : `<div class="filters">${sel('czone', zonesActive(), CV.zone, 'Bütün zonalar')}</div>`}
+      <div class="card list" id="clist"></div>`,
+    fab: P().customers_edit ? `<button class="topact" data-act="add" aria-label="Yeni müştəri">${ic('plus', 'sm')}<span>Yeni</span></button>` : '',
     a: { filter: v => { CV.filter = v; render(); }, more: (_, el) => busy(el, () => loadCustomers(true, current)), add: () => go('custForm', null), cust: id => go('customer', +id) },
   });
   fillCustomers();
@@ -567,27 +600,26 @@ views.customer = async (id, current) => {
   page({
     title: 'Müştəri',
     body: `
-      <div class="card"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
-          <div><div style="font-size:17px;font-weight:800;letter-spacing:-.015em">${esc(c.name)} <span class="num" style="color:var(--faint);font-weight:600">· ${c.id}</span></div>
-          <div style="font-size:12.5px;color:var(--muted);margin-top:3px">${esc(c.address || 'Ünvan yoxdur')}</div></div>
+      <div class="card who-card"><div class="head"><div class="name">${esc(c.name)} <span class="num" style="color:var(--faint);font-weight:500;font-size:.86rem">#${c.id}</span></div>
           <span class="badge ${c.debt > 0 ? 'cancel' : 'done'}">${c.debt > 0 ? 'Borclu' : 'Borcsuz'}</span></div>
-        <div class="row2" style="margin-top:12px"><a class="btn ghost block" style="font-size:13.5px;padding:11px;text-decoration:none" href="tel:${esc(c.phone)}">${ic('phone', 'sm')}${esc(c.phone || 'Zəng')}</a>
-          <a class="btn ghost block" style="font-size:13.5px;padding:11px;text-decoration:none" href="${esc(mapUrl(c))}" target="_blank" rel="noopener">${ic('map', 'sm')}Xəritə</a></div></div>
+        <div class="sub">${esc(c.address || 'Ünvan yoxdur')}</div>
+        <div class="row2"><a class="btn tonal sm" href="tel:${esc(c.phone)}">${ic('phone', 'sm')}${esc(c.phone || 'Zəng')}</a>
+          <a class="btn ghost sm" href="${esc(mapUrl(c))}" target="_blank" rel="noopener">${ic('map', 'sm')}Xəritə</a></div></div>
       <div class="statg" style="margin-top:11px">
         <div class="st ${c.debt > 0 ? 'debt' : ''}"><div class="l">${ic('coin', 'sm')}Borc</div><div class="n num">${m(Math.max(0, c.debt))}</div></div>
         <div class="st"><div class="l">${ic('drop', 'sm')}Bidon</div><div class="n num">${c.canister_count}</div></div>
-        <div class="st"><div class="l">${ic('pin', 'sm')}Zona</div><div class="n" style="font-size:16px">${esc(zn(c.zone_id))}</div></div>
-        <div class="st"><div class="l">${ic('clock', 'sm')}Son sifariş</div><div class="n" style="font-size:16px">${d == null ? '—' : d + ' gün əvvəl'}</div></div>
+        <div class="st"><div class="l">${ic('pin', 'sm')}Zona</div><div class="n">${esc(zn(c.zone_id))}</div></div>
+        <div class="st"><div class="l">${ic('clock', 'sm')}Son sifariş</div><div class="n">${d == null ? '—' : d + ' gün əvvəl'}</div></div>
       </div>
-      ${c.note ? `<div class="card" style="margin-top:11px"><small style="color:var(--muted)">Qeyd</small><div>${esc(c.note)}</div></div>` : ''}
+      ${c.note ? `<div class="card" style="margin-top:10px"><div class="kv"><span>Qeyd</span><b>${esc(c.note)}</b></div></div>` : ''}
       <div class="row2" style="margin-top:12px">
-        ${P().orders || P().deliver ? `<button class="btn primary block" style="font-size:14px;padding:12px" data-act="order">${ic('plus', 'sm')}Sifariş</button>` : ''}
-        ${P().payments ? `<button class="btn ghost block" style="font-size:14px;padding:12px" data-act="pay">${ic('wallet', 'sm')}Ödəniş al</button>` : ''}
-        ${P().customers_edit ? `<button class="btn ghost block" style="font-size:14px;padding:12px" data-act="edit">Redaktə</button>` : ''}</div>
+        ${P().orders || P().deliver ? `<button class="btn primary sm" data-act="order">${ic('plus', 'sm')}Sifariş</button>` : ''}
+        ${P().payments ? `<button class="btn ghost sm" data-act="pay">Ödəniş</button>` : ''}
+        ${P().customers_edit ? `<button class="btn ghost sm" data-act="edit">Redaktə</button>` : ''}</div>
       <div class="sec"><h2>Sifarişlər</h2></div>
-      <div class="card">${c.orders.map(o => lrow(ic('box', 'sm'), `#${o.id} · ${itemsText(o)}`, `${dlabel(o.plan_date)} · ${o.driver_name || 'sürücüsüz'}`, `<span class="rt num">${m(o.total_amount)}<br>${BADGE[o.status]}</span>`)).join('') || '<div class="empty">Sifariş yoxdur</div>'}</div>
+      <div class="card list">${c.orders.map(o => lrow(ic('box', 'sm'), `#${o.id} · ${itemsText(o)}`, `${dlabel(o.plan_date)} · ${o.driver_name || 'sürücüsüz'}`, `<span class="rt num">${m(o.total_amount)}<small>${{ pending: 'gözləyir', completed: 'çatdı', cancelled: 'ləğv' }[o.status]}</small></span>`)).join('') || '<div class="empty">Sifariş yoxdur</div>'}</div>
       <div class="sec"><h2>Ödənişlər</h2></div>
-      <div class="card">${c.payments.map(p => lrow('+', m(p.amount), `${tlabel(p.paid_at)} · ${p.method === 'cash' ? 'Nağd' : 'Köçürmə'} · ${p.staff_name || ''}`, '')).join('') || '<div class="empty">Ödəniş yoxdur</div>'}</div>`,
+      <div class="card list">${c.payments.map(p => lrow(ic('coin', 'sm'), m(p.amount), `${tlabel(p.paid_at)} · ${p.method === 'cash' ? 'Nağd' : 'Köçürmə'} · ${p.staff_name || ''}`, '', '', '', 'on')).join('') || '<div class="empty">Ödəniş yoxdur</div>'}</div>`,
     a: { order: () => go('newOrder', { customer: c }), pay: () => go('pay', c), edit: () => go('custForm', c) },
   });
 };
@@ -596,19 +628,19 @@ views.pay = c => {
   const X = views.pay.x = views.pay.x?.id === c.id ? views.pay.x : { id: c.id, method: 'cash', uuid: uuid() };
   page({
     title: 'Ödəniş al',
-    body: `<div class="card hello"><span class="ava">${ic('user')}</span><div><b>${esc(c.name)}</b><div class="sub">Borc: <b class="num ${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</b></div></div></div>
-      <div class="eyebrow">ÖDƏNİŞ</div>
+    body: `<dl class="ledger"><div><dt>Müştəri</dt><dd>${esc(c.name)}</dd></div><div><dt>Borc</dt><dd class="num ${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</dd></div></dl>
+      <h2 class="group">Ödəniş</h2>
       ${field('coin', 'Məbləğ (₼)', inp('pamount', c.debt > 0 ? c.debt : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
-      <div class="chips" style="margin:0 1px 10px">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<span class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}">${l}</span>`).join('')}</div>
+      <div class="seg">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<button type="button" class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}" aria-pressed="${X.method === k}">${l}</button>`).join('')}</div>
       ${field('callout', 'Qeyd', inp('pnote', '', 'placeholder="İstəyə görə"'))}`,
-    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}Ödənişi yaz</button>`,
+    foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Ödənişi yaz</button>`,
     a: {
       method: v => { const a = $('#pamount').value, n = $('#pnote').value; X.method = v; render(); $('#pamount').value = a; $('#pnote').value = n; },
       save: (_, el) => busy(el, async () => {
         const amount = parseFloat(val('pamount'));
         if (!(amount > 0)) return toast('Məbləğ daxil edin');
         const r = await send('POST', 'payments', { client_uuid: X.uuid, customer_id: c.id, amount, method: X.method, note: val('pnote') }, true);
-        views.pay.x = null; if (!r.queued) toast('Ödəniş yazıldı'); back();
+        views.pay.x = null; haptic(1); if (!r.queued) toast('Ödəniş yazıldı'); back();
       }),
     },
   });
@@ -617,7 +649,7 @@ views.pay = c => {
 views.custForm = c => {
   page({
     title: c ? 'Müştərini redaktə et' : 'Yeni müştəri',
-    body: `<div class="eyebrow">MƏLUMAT</div>
+    body: `<h2 class="group">Məlumat</h2>
       ${field('user', 'Ad, soyad', inp('fname', c?.name, 'required'))}
       ${field('phone', 'Telefon', inp('fphone', c?.phone, 'type="tel" inputmode="tel"'))}
       ${field('pin', 'Ünvan', inp('faddr', c?.address))}
@@ -626,8 +658,8 @@ views.custForm = c => {
       ${field('drop', 'Bidon sayı', inp('fcan', c?.canister_count ?? 0, 'type="number" inputmode="numeric" min="0"'))}
       ${c ? '' : field('coin', 'Açılış borcu (₼)', inp('fdebt', 0, 'type="number" inputmode="decimal" step="0.01"'))}
       ${field('callout', 'Qeyd', inp('fnote', c?.note))}
-      ${c ? `<button class="btn ghost" style="margin-top:8px;color:var(--red);border-color:#f3cfcb" data-act="del">Müştərini sil</button>` : ''}`,
-    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
+      ${c ? `<button class="btn danger" style="margin-top:8px" data-act="del">Müştərini sil</button>` : ''}`,
+    foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
     a: {
       save: (_, el) => busy(el, async () => {
         const body = { name: val('fname'), phone: val('fphone'), address: val('faddr'), address_url: val('furl'), zone_id: val('fzone') || null, canister_count: val('fcan'), note: val('fnote'), opening_debt: c ? undefined : val('fdebt') };
@@ -635,7 +667,7 @@ views.custForm = c => {
         await send(c ? 'PUT' : 'POST', c ? 'customers/' + c.id : 'customers', body);
         toast('Saxlanıldı'); back();
       }),
-      del: async () => { if (confirm('Müştəri silinsin?')) { await send('DELETE', 'customers/' + c.id); history.go(-2); S.stack.pop(); } },
+      del: async () => { if (await ask('Müştəri silinsin?', 'Bu əməliyyat geri qaytarılmır.', 'Sil', true)) { await send('DELETE', 'customers/' + c.id); history.go(-2); S.stack.pop(); } },
     },
   });
 };
@@ -650,15 +682,15 @@ views.calls = async (_, current) => {
   const note = $('#cnote')?.value || '';
   page({
     title: 'Zəng mərkəzi',
-    body: `<div class="card hello"><span class="ava">${ic('callout')}</span><div style="flex:1"><b>Bu gün zənglər</b><div class="sub"><b class="num" style="color:var(--green-ink)">${r.today}</b> / ${r.limit} limit</div><div class="prog"><i style="width:${Math.min(100, r.today / r.limit * 100)}%"></i></div></div></div>
-      ${!c ? '<div class="empty">Zəng ediləcək passiv müştəri qalmayıb</div>' : `
-      <div class="eyebrow">ZƏNG EDİLƏCƏK</div>
-      <div class="card"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><div><div style="font-weight:800;font-size:15px">${esc(c.name)}</div><div style="font-size:12.5px;color:var(--muted)">${esc(c.phone)} · ${esc(zn(c.zone_id))}</div></div><span class="badge wait">${d == null ? 'sifarişsiz' : d + ' gün passiv'}</span></div>
-        <div style="display:flex;gap:16px;margin:10px 0 12px;font-size:12.5px;color:var(--muted)"><span>Bidon: <b class="num" style="color:var(--ink)">${c.canister_count}</b></span><span>Borc: <b class="num ${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</b></span></div>
-        <div class="row2"><a class="btn primary block" style="padding:11px;font-size:14px;text-decoration:none" href="tel:${esc(c.phone)}">${ic('phone', 'sm')}Zəng et</a><button class="btn ghost block" style="padding:11px;font-size:14px" data-act="skip">Keç</button></div></div>
-      <div class="chips" style="margin:14px 1px 4px">${[[1, 'Danışıldı'], [0, 'Danışılmadı']].map(([k, l]) => `<span class="chip ${CL.talked === k ? 'on' : ''}" data-act="talked" data-arg="${k}">${l}</span>`).join('')}</div>
-      <div class="eyebrow">NƏTİCƏ</div>
-      <div class="chips wrap" style="margin:0 1px 10px">${RESULTS.map(x => `<span class="chip ${CL.result === x ? 'on' : ''}" data-act="result" data-arg="${x}">${x}</span>`).join('')}</div>
+    body: `<dl class="ledger"><div class="wrap"><dt>Bu gün zənglər</dt><dd class="num">${r.today} / ${r.limit}</dd><div class="progress"><i style="width:${Math.min(100, r.today / Math.max(1, r.limit) * 100)}%"></i></div></div></dl>
+      ${!c ? `<div class="state">${ic('check')}<b>Siyahı bitdi</b><p>Zəng ediləcək passiv müştəri qalmayıb.</p></div>` : `
+      <h2 class="group">Zəng ediləcək</h2>
+      <div class="card who-card"><div class="head"><div class="name">${esc(c.name)}</div><span class="badge wait">${d == null ? 'sifarişsiz' : d + ' gün passiv'}</span></div>
+        <div class="sub num">${esc(c.phone)} · ${esc(zn(c.zone_id))} · bidon ${c.canister_count} · borc <span class="${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</span></div>
+        <div class="row2"><a class="btn primary sm" href="tel:${esc(c.phone)}">${ic('phone', 'sm')}Zəng et</a><button class="btn ghost sm" data-act="skip">Keç</button></div></div>
+      <div class="seg">${[[1, 'Danışıldı'], [0, 'Danışılmadı']].map(([k, l]) => `<button type="button" class="chip ${CL.talked === k ? 'on' : ''}" data-act="talked" data-arg="${k}" aria-pressed="${CL.talked === k}">${l}</button>`).join('')}</div>
+      <h2 class="group">Nəticə</h2>
+      <div class="chips wrap" style="margin:0 0 10px">${RESULTS.map(x => `<span class="chip ${CL.result === x ? 'on' : ''}" data-act="result" data-arg="${x}">${x}</span>`).join('')}</div>
       ${field('callout', 'Qeyd', inp('cnote', note, 'placeholder="Qısa qeyd"'))}
       <div class="row2"><button class="btn primary" data-act="save">Yadda saxla · növbəti</button>${P().orders ? `<button class="btn ghost" data-act="order">Sifariş yarat</button>` : ''}</div>`}`,
     a: {
@@ -682,10 +714,9 @@ views.debts = async (_, current) => {
   if (!current()) return;
   page({
     title: 'Borclar',
-    body: `<div class="card herodebt"><div style="font-size:12.5px;color:var(--muted);display:flex;align-items:center;gap:7px"><span style="color:var(--red)">${ic('alert', 'sm')}</span>Ümumi borc</div>
-        <div class="num debt" style="font-size:30px;letter-spacing:-.03em;margin-top:6px">${m(r.total)}</div><div style="font-size:12.5px;color:var(--muted);margin-top:4px"><b class="num" style="color:var(--ink)">${r.count}</b> borclu müştəri</div></div>
-      ${U().role === 'driver' && U().zone_id ? '' : `<div class="filters" style="margin:12px 1px">${sel('dzone', zonesActive(), DV.zone, 'Bütün zonalar')}</div>`}
-      <div class="card" style="margin-top:12px">${r.rows.map(c => { const d = daysAgo(c.last_order_at); return lrow(d ?? '—', c.name, `${zn(c.zone_id)}${d == null ? '' : ' · son sifariş ' + d + ' gün əvvəl'}`, `<span class="rt debt num">${m(c.debt)}</span>`, 'cust', c.id, 'background:var(--red-wash);color:var(--red);font-size:12px'); }).join('') || '<div class="empty">Borclu müştəri yoxdur</div>'}</div>`,
+    body: `<dl class="ledger"><div class="lead"><dt>Ümumi borc</dt><dd class="num debt">${num(r.total)}<small>₼</small></dd></div><div><dt>Borclu müştəri</dt><dd class="num">${r.count}</dd></div></dl>
+      ${U().role === 'driver' && U().zone_id ? '' : `<div class="filters" style="margin-top:12px">${sel('dzone', zonesActive(), DV.zone, 'Bütün zonalar')}</div>`}
+      <div class="card list" style="margin-top:12px">${r.rows.map(c => { const d = daysAgo(c.last_order_at); return lrow(esc(initials(c.name)), c.name, `${zn(c.zone_id)}${d == null ? '' : ' · son sifariş ' + d + ' gün əvvəl'}`, `<span class="rt debt num">${m(c.debt)}</span>`, 'cust', c.id, 'bad'); }).join('') || '<div class="empty">Borclu müştəri yoxdur</div>'}</div>`,
     a: { cust: id => go('customer', +id) },
   });
   if ($('#dzone')) $('#dzone').onchange = e => { DV.zone = e.target.value; render(); };
@@ -699,14 +730,14 @@ views.cash = async (_, current) => {
   if (!current()) return;
   page({
     title: 'Kassa hesabatı',
-    body: `${U().role === 'super' ? `<div class="filters" style="margin-bottom:10px">${sel('kstaff', S.boot.drivers, KV.staff, 'Mənim kassam')}</div>` : ''}
-      <div class="card hero"><div style="font-size:12.5px;opacity:.85;display:flex;align-items:center;gap:7px">${ic('wallet', 'sm')}Cibdə olan pul</div>
-        <div class="num big">${m(r.balance)}</div><div class="meta"><span>Bu gün yığılan <b class="num">${m(r.collected_today)}</b></span><span>Xərc <b class="num">${m(r.spent_today)}</b></span></div></div>
-      ${KV.staff ? '' : `<div class="row2" style="margin-top:12px"><button class="btn ghost" style="font-size:14px;padding:12px" data-act="expense">${ic('plus', 'sm')}Xərc əlavə et</button><button class="btn ghost" style="font-size:14px;padding:12px" data-act="hand">${ic('wallet', 'sm')}Təhvil ver</button></div>`}
+    body: `${U().role === 'super' ? `<div class="filters">${sel('kstaff', S.boot.drivers, KV.staff, 'Mənim kassam')}</div>` : ''}
+      <dl class="ledger"><div class="lead"><dt>Cibdə olan pul</dt><dd class="num">${num(r.balance)}<small>₼</small></dd></div>
+        <div><dt>Bu gün yığılan</dt><dd class="num pos">+${m(r.collected_today)}</dd></div><div><dt>Bu gün xərc</dt><dd class="num">−${m(r.spent_today)}</dd></div></dl>
+      ${KV.staff ? '' : `<div class="row2" style="margin-top:12px"><button class="btn ghost sm" data-act="expense">${ic('plus', 'sm')}Xərc əlavə et</button><button class="btn ghost sm" data-act="hand">${ic('wallet', 'sm')}Təhvil ver</button></div>`}
       <div class="sec"><h2>Hərəkətlər</h2></div>
-      <div class="card">${r.moves.map(x => x.kind === 'in'
-        ? lrow('+', `${x.title} — ödəniş`, `${x.sub === 'cash' ? 'Nağd' : 'Köçürmə'} · ${tlabel(x.at)}`, `<span class="rt num" style="color:var(--green-ink)">+${m(x.amount)}</span>`)
-        : lrow('−', x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, `${x.sub ? x.sub + ' · ' : ''}${tlabel(x.at)}`, `<span class="rt debt num">−${m(x.amount)}</span>`, '', '', 'background:var(--red-wash);color:var(--red)')).join('') || '<div class="empty">Hərəkət yoxdur</div>'}</div>`,
+      <div class="card list">${r.moves.map(x => x.kind === 'in'
+        ? lrow(ic('coin', 'sm'), `${x.title} — ödəniş`, `${x.sub === 'cash' ? 'Nağd' : 'Köçürmə'} · ${tlabel(x.at)}`, `<span class="rt num pos">+${m(x.amount)}</span>`, '', '', 'on')
+        : lrow(ic('wallet', 'sm'), x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, `${x.sub ? x.sub + ' · ' : ''}${tlabel(x.at)}`, `<span class="rt num">−${m(x.amount)}</span>`)).join('') || '<div class="empty">Hərəkət yoxdur</div>'}</div>`,
     a: { expense: () => go('expense', {}), hand: () => go('expense', { hand: true, balance: r.balance }) },
   });
   if ($('#kstaff')) $('#kstaff').onchange = e => { KV.staff = e.target.value; render(); };
@@ -716,90 +747,90 @@ views.expense = X => {
   X.cat = X.cat ?? (X.hand ? 'təhvil' : EXP_CATS[0]); X.uuid = X.uuid ?? uuid();
   page({
     title: X.hand ? 'Şirkətə təhvil ver' : 'Xərc əlavə et',
-    body: `<div class="eyebrow">KASSA ƏMƏLİYYATI</div>
-      ${X.hand ? '' : `<div class="chips wrap" style="margin:0 1px 12px">${EXP_CATS.map(c => `<span class="chip ${X.cat === c ? 'on' : ''}" data-act="cat" data-arg="${c}">${c}</span>`).join('')}</div>`}
+    body: `<h2 class="group">Kassa əməliyyatı</h2>
+      ${X.hand ? '' : `<div class="chips wrap" style="margin:0 0 12px">${EXP_CATS.map(c => `<span class="chip ${X.cat === c ? 'on' : ''}" data-act="cat" data-arg="${c}">${c}</span>`).join('')}</div>`}
       ${field('coin', 'Məbləğ (₼)', inp('eamount', X.hand && X.balance > 0 ? X.balance : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
       ${field('callout', 'Qeyd', inp('enote', '', 'placeholder="İstəyə görə"'))}`,
-    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
+    foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
     a: {
       cat: v => { const a = $('#eamount').value, n = $('#enote').value; X.cat = v; render(); $('#eamount').value = a; $('#enote').value = n; },
       save: (_, el) => busy(el, async () => {
         const amount = parseFloat(val('eamount'));
         if (!(amount > 0)) return toast('Məbləğ daxil edin');
         const r = await send('POST', 'expenses', { client_uuid: X.uuid, category: X.cat, amount, note: val('enote') }, true);
-        if (!r.queued) toast('Yazıldı'); back();
+        haptic(1); if (!r.queued) toast('Yazıldı'); back();
       }),
     },
   });
 };
 
 // ── icmal və hesabatlar ─────────────────────────────────────────────────────
-const bars = (series, labels = true) => { const max = Math.max(1, ...series.map(s => s.sales)); return `<div class="bars" style="${labels ? 'margin-bottom:20px' : 'gap:3px'}">${series.map(s => `<div class="b ${s.day === today() ? 'on' : ''}" title="${dlabel(s.day)}: ${m(s.sales)}"><i style="height:${Math.round(s.sales / max * 100)}%"></i>${labels ? `<span>${DOW[pd(s.day).getDay()]}</span>` : ''}</div>`).join('')}</div>`; };
+// Sütun qrafiki: toxunanda və ya barmağı sürüşdürəndə seçilmiş günün dəyəri yuxarıda görünür
+function chart(series) {
+  const max = Math.max(0, ...series.map(s => +s.sales));
+  if (!max) return '<div class="card"><div class="empty">Bu dövrdə satış qeydə alınmayıb.</div></div>';
+  let on = series.findIndex(s => s.day === today()); if (on < 0) on = series.length - 1;
+  return `<div class="chart${series.length > 12 ? ' dense' : ''}"><div class="chart-read"><b class="num" id="chart-v">${m(series[on].sales)}</b><span id="chart-d">${dlabel(series[on].day)}</span></div>
+    <div class="chart-plot" style="--n:${series.length}">${series.map((s, i) => `<button type="button" class="chart-bar num${i === on ? ' on' : ''}" data-v="${esc(m(s.sales))}" data-d="${esc(dlabel(s.day))}" aria-label="${dlabel(s.day)} · ${m(s.sales)}" aria-pressed="${i === on}" style="--i:${Math.min(i, 9)}"><i style="--h:${Math.round(s.sales / max * 100)}%"></i><span>${pd(s.day).getDate()}</span></button>`).join('')}</div></div>`;
+}
+function chartWire() {
+  const plot = $('.chart-plot');
+  if (!plot) return;
+  const pick = bar => {
+    if (!bar || bar.classList.contains('on')) return;
+    plot.querySelectorAll('.chart-bar').forEach(b => { b.classList.toggle('on', b === bar); b.setAttribute('aria-pressed', b === bar); });
+    $('#chart-v').textContent = bar.dataset.v; $('#chart-d').textContent = bar.dataset.d; haptic();
+  };
+  const at = e => pick(document.elementFromPoint(e.clientX, plot.getBoundingClientRect().top + 30)?.closest('.chart-bar'));
+  plot.onpointerdown = at; plot.onpointermove = e => { if (e.buttons || e.pointerType === 'touch') at(e); };
+  plot.onfocusin = e => pick(e.target.closest('.chart-bar'));
+}
 views.dash = async (_, current) => {
-  if (!$('#app .overview-metrics')) loading('İcmal');
+  if (!$('#app .ledger')) loading('İcmal');
   const r = await get('dashboard', true);
   if (!current()) return;
-  const date = today(), week = r.week;
-  const maxSale = Math.max(0, ...week.map(d => Number(d.sales)));
-  const scale = Math.max(10, Math.ceil(maxSale / 10) * 10);
-  const debt = m(r.debt).replace(/ /g, '\u00a0'), compactDebt = debt.length > 10 ? ' long-amount' : '';
   page({
-    title: 'İcmal',
-    body: `<p class="overview-date">${ic('cal', 'sm')}<time datetime="${date}">${overviewDate(date)}</time></p>
-      <section class="overview-hero" aria-labelledby="overview-revenue">
-        <img class="overview-bottle" src="art/r105/bottle.webp" alt="Xanlıqlar 19 litrlik su bidonu" width="166" height="191">
-        <p id="overview-revenue">Bu gün yığılan</p><div class="overview-amount num"><strong>${num(r.revenue)}</strong> <span>₼</span></div>
-        <button type="button" class="hero-link" data-act="reports">Hesabatlar ${ic('forward', 'sm')}</button>
-      </section>
-      <dl class="overview-metrics" aria-label="Günün göstəriciləri">
-        <div><dt>${ic('box', 'sm')}Sifariş</dt><dd class="num">${num(r.orders)}</dd></div>
-        <div><dt>${ic('check', 'sm')}Çatdırılan</dt><dd class="num overview-delivered">${num(r.completed)}</dd></div>
-        <div><dt>${ic('wallet', 'sm')}Ümumi borc</dt><dd class="num overview-owed${compactDebt}"><span>${debt}</span>
-        ${P().debts ? '<button type="button" class="metric-action" aria-label="Ümumi borca bax" data-act="debts"></button>' : ''}</dd></div>
+    title: 'İcmal', sub: overviewDate(today()),
+    body: `
+      <dl class="ledger">
+        <div class="lead"><dt>Bu gün yığılan</dt><dd class="num">${num(r.revenue)}<small>₼</small></dd></div>
+        <div class="wrap"><dt>Çatdırılan sifariş</dt><dd class="num">${num(r.completed)} / ${num(r.orders)}</dd><div class="progress"><i style="width:${r.orders ? r.completed / r.orders * 100 : 0}%"></i></div></div>
+        <div><dt>Ümumi borc</dt><dd class="num debt">${m(r.debt)}${P().debts ? next : ''}</dd>${P().debts ? '<button type="button" class="go" data-act="debts" aria-label="Borclara bax"></button>' : ''}</div>
       </dl>
-      <section aria-labelledby="overview-sales"><div class="sec"><h2 id="overview-sales">Son 7 gün — satış</h2></div>
-        ${maxSale ? `<div class="card overview-chart" style="--days:${Math.max(1, week.length)}">
-          <div class="chart-axis num" aria-hidden="true"><span>${num(scale)}</span><span>${num(scale / 2)}</span><span>0</span></div>
-          <div class="chart-plot">
-            ${week.map((d, i) => `<button class="chart-bar num" type="button" data-act="sales-day" data-arg="${i}"
-              aria-label="${dlabel(d.day)} · ${m(d.sales)}" aria-pressed="${d.day === date}"><i aria-hidden="true" style="--bar:${Math.max(0, d.sales / scale * 100)}%"></i><span aria-hidden="true">${pd(d.day).getDate()}</span></button>`).join('')}
-            <output class="chart-output" aria-live="polite"></output>
-          </div>
-        </div>` : `<div class="card chart-no-data">${art('overview', 'chart')}<p>Bu 7 gündə satış qeydə alınmayıb.</p></div>`}
-      </section>
-      <section aria-labelledby="overview-drivers"><div class="sec overview-drivers-head"><h2 id="overview-drivers">Sürücülər — bu gün</h2>${P().gps ? `<button class="section-link" data-act="gps">Canlı xəritə ${ic('forward', 'sm')}</button>` : ''}</div>
-        <div class="card overview-drivers">${r.drivers.map(d => lrow(art('transit', 'truck'), d.name, zn(d.zone_id), `<span class="rt num">${d.done} / ${d.total}</span>`)).join('') || '<div class="empty">Sürücü yoxdur</div>'}</div>
-      </section>`,
-    a: {
-      reports: () => go('reports'), gps: () => go('gps'), debts: () => go('debts'),
-      'sales-day': (i, button) => {
-        document.querySelectorAll('.chart-bar').forEach(el => el.setAttribute('aria-pressed', String(el === button)));
-        $('.chart-output').textContent = dlabel(week[i].day) + ' · ' + m(week[i].sales);
-      },
-    },
+      <div class="sec"><h2>Son 7 gün satış</h2><button type="button" class="tag" data-act="reports">Hesabatlar</button></div>
+      ${chart(r.week)}
+      <div class="sec"><h2>Sürücülər bu gün</h2>${P().gps ? '<button type="button" class="tag" data-act="gps">Canlı xəritə</button>' : ''}</div>
+      <div class="card list">${r.drivers.map(d => `<div class="lrow"><span class="av">${esc(initials(d.name))}</span><div class="mn"><b>${esc(d.name)}</b><small>${esc(zn(d.zone_id))}</small><div class="meter"><i style="width:${d.total ? d.done / d.total * 100 : 0}%"></i></div></div><span class="rt num">${d.done} / ${d.total}</span></div>`).join('') || '<div class="empty">Sürücü yoxdur</div>'}</div>`,
+    a: { reports: () => go('reports'), gps: () => go('gps'), debts: () => go('debts') },
   });
+  chartWire();
 };
 const RV = { period: 'week' };
 views.reports = async (_, current) => {
   loading('Hesabatlar');
   const r = await get('reports?period=' + RV.period);
   if (!current()) return;
-  const list = (rows, unit) => rows.map(x => lrow(esc(initials(x.name)), x.name, `${x.orders} ${unit}`, `<span class="rt num" style="color:var(--green-ink)">${m(x.sales)}</span>`)).join('') || '<div class="empty">Məlumat yoxdur</div>';
+  const list = (rows, unit) => { const top = Math.max(1, ...rows.map(x => +x.sales)); return rows.map(x => `<div class="lrow"><div class="mn"><b>${esc(x.name)}</b><small>${x.orders} ${unit}</small><div class="rank"><i style="width:${Math.round(x.sales / top * 100)}%"></i></div></div><span class="rt num">${m(x.sales)}</span></div>`).join('') || '<div class="empty">Məlumat yoxdur</div>'; };
   page({
     title: 'Hesabatlar',
-    body: `<div class="chips" style="margin:2px 1px 14px">${[['day', 'Gün'], ['week', 'Həftə'], ['month', 'Ay'], ['year', 'İl']].map(([k, l]) => `<span class="chip ${RV.period === k ? 'on' : ''}" data-act="period" data-arg="${k}">${l}</span>`).join('')}</div>
-      <div class="card"><div style="font-size:12.5px;color:var(--muted)">Satış</div><div class="num" style="font-size:28px;font-weight:800;letter-spacing:-.03em;margin:4px 0 2px">${m(r.sales)}</div>
-        <div style="font-size:12px;color:var(--muted)"><b class="num">${r.orders}</b> sifariş</div>${r.series.length > 1 ? bars(r.series, r.series.length <= 7) : ''}</div>
-      <div class="statg" style="margin-top:11px"><div class="st"><div class="l">${ic('wallet', 'sm')}Yığılan</div><div class="n num">${m(r.collected)}</div></div><div class="st debt"><div class="l">${ic('coin', 'sm')}Xərc</div><div class="n num">${m(r.expenses)}</div></div></div>
-      <div class="sec"><h2>Sürücü üzrə</h2></div><div class="card">${list(r.byDriver, 'sifariş')}</div>
-      <div class="sec"><h2>Zona üzrə</h2></div><div class="card">${list(r.byZone, 'sifariş')}</div>
-      <div class="sec"><h2>Məhsul üzrə</h2></div><div class="card">${list(r.byProduct, 'ədəd')}</div>
-      <button class="btn ghost" style="margin-top:12px" data-act="csv">${ic('dl', 'sm')}Excel üçün ixrac et (CSV)</button>`,
+    body: `<div class="seg" style="margin-top:4px">${[['day', 'Gün'], ['week', 'Həftə'], ['month', 'Ay'], ['year', 'İl']].map(([k, l]) => `<button type="button" class="chip ${RV.period === k ? 'on' : ''}" data-act="period" data-arg="${k}" aria-pressed="${RV.period === k}">${l}</button>`).join('')}</div>
+      <dl class="ledger">
+        <div class="lead"><dt>Satış</dt><dd class="num">${num(r.sales)}<small>₼</small></dd></div>
+        <div><dt>Sifariş</dt><dd class="num">${r.orders}</dd></div>
+        <div><dt>Yığılan</dt><dd class="num pos">${m(r.collected)}</dd></div>
+        <div><dt>Xərc</dt><dd class="num">${m(r.expenses)}</dd></div>
+      </dl>
+      ${r.series.length > 1 ? `<div class="sec"><h2>Günlər üzrə</h2></div>${chart(r.series)}` : ''}
+      <div class="sec"><h2>Sürücü üzrə</h2></div><div class="card list">${list(r.byDriver, 'sifariş')}</div>
+      <div class="sec"><h2>Zona üzrə</h2></div><div class="card list">${list(r.byZone, 'sifariş')}</div>
+      <div class="sec"><h2>Məhsul üzrə</h2></div><div class="card list">${list(r.byProduct, 'ədəd')}</div>
+      <button class="btn ghost" style="margin-top:16px" data-act="csv">${ic('dl', 'sm')}Excel üçün ixrac et (CSV)</button>`,
     a: {
       period: v => { RV.period = v; render(); },
       csv: async () => { const b = await http('GET', `reports?period=${RV.period}&format=csv`); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `xanliqlar-hesabat-${today()}.csv`; a.click(); },
     },
   });
+  chartWire();
 };
 
 // ── canlı xəritə (Wialon / Gurtam Maps) ─────────────────────────────────────
@@ -819,19 +850,19 @@ function loadLeaflet() { // xəritə kitabxanası yalnız bu ekran açılanda y�
 function unitState(u, now) {
   if (u.lat == null) return { key: 'off', color: 'var(--faint)', text: 'yer məlumatı yoxdur' };
   if (now - u.time > 900) return { key: 'off', color: 'var(--faint)', text: `siqnal yoxdur · ${ago(now - u.time)}` };
-  if (u.speed > 3) return { key: 'go', color: 'var(--green)', text: `${u.speed} km/s` };
+  if (u.speed > 3) return { key: 'go', color: 'var(--ok)', text: `${u.speed} km/s` };
   return { key: 'stop', color: 'var(--amber)', text: `dayanıb${u.stopped_since && now - u.stopped_since > 90 ? ' · ' + ago(now - u.stopped_since) : ''}` };
 }
 const unitTitle = u => u.staff_name ? `${u.staff_name} · ${u.name}` : u.name;
-const unitPopup = (u, st) => `<b>${esc(unitTitle(u))}</b><br><span style="color:${st.color};font-weight:700">${esc(st.text)}</span><br>${esc(u.address || 'ünvan tapılmadı')}<br><small style="color:#5e6f67">Son siqnal: ${tlabel(u.time * 1000)}</small><br><a data-act="unit" data-arg="${esc(u.id)}" style="font-weight:700;cursor:pointer">Günlük yol və ətraflı →</a>`;
 // Xəritə: əsas qat Wialon-un öz xəritəsi (Gurtam Maps, {z} = 17 − zoom), ehtiyat OpenStreetMap.
 // buttons: [[ikon, başlıq, fn]] — sağ aşağıda əlavə düymələr; tam ekran həmişə var.
-function mkMap(id, tiles, buttons = []) {
+function mkMap(id, tiles, buttons = [], sheet = false) {
   const el = $('#' + id), map = L.map(id, { scrollWheelZoom: false, zoomControl: false }).setView([40.4093, 49.8671], 11);
   const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
   map.gurtam = tiles ? L.tileLayer(tiles, { maxZoom: 17, minZoom: 4, zoomReverse: true, attribution: 'Gurtam Maps · Wialon' }) : null;
-  L.control.zoom({ position: 'bottomleft' }).addTo(map);
-  L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+  // alt vərəqli ekranda aşağı künclər örtülür — idarələr yuxarıda qalır
+  L.control.zoom({ position: sheet ? 'topright' : 'bottomleft' }).addTo(map);
+  if (!sheet) L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
   (map.gurtam || osm).addTo(map);
   if (map.gurtam) L.control.layers({ 'Wialon xəritəsi': map.gurtam, 'OpenStreetMap': osm }, null, { position: 'topright' }).addTo(map);
   const full = () => { // CSS ilə tam ekran — WebView-da da işləyir
@@ -854,64 +885,98 @@ function mkMap(id, tiles, buttons = []) {
   bar.addTo(map);
   return map;
 }
-const carIcon = (u, st, label) => L.divIcon({
-  className: 'car-marker', iconSize: [41, 35], iconAnchor: [20, 17], popupAnchor: [0, -19],
-  html: `<span class="car-drawing" style="--unit-color:${st.color};--heading:${Number(u.course) || 0}deg">${art('transit', 'truck')}</span>${label ? `<div class="ulabel"><i style="background:${st.color}"></i>${esc(label)}</div>` : ''}`,
+const ARROW = '<svg viewBox="0 0 24 24"><path d="M12 2.5 19.5 20 12 16.2 4.5 20z"/></svg>', PARK = '<svg viewBox="0 0 24 24"><rect x="7.5" y="7.5" width="9" height="9" rx="2.5"/></svg>';
+const carIcon = (u, st, label, sel) => L.divIcon({
+  className: 'umk', iconSize: [34, 34], iconAnchor: [17, 17], popupAnchor: [0, -20],
+  html: `<div class="unit-pin${sel ? ' sel' : ''}" style="--c:${st.color};--a:${Number(u.course) || 0}deg"><span class="dot">${st.key === 'go' ? ARROW : PARK}</span>${label ? `<span class="plate">${esc(label)}</span>` : ''}</div>`,
 });
-// Maşına yaxınlaş, pəncərəsini aç və izləməyə başla
-function focusUnit(id) {
-  const u = GV.units.find(x => x.id === id), mk = GV.markers[id];
-  if (!u || !mk) return toast('Bu maşının yer məlumatı yoxdur');
-  GV.sel = id;
-  GV.map.setView([u.lat, u.lon], Math.max(GV.map.getZoom(), 16), { animate: true });
-  mk.openPopup();
+// Alt vərəqin dayanacaqları (px, aşağı sürüşmə): 0 — tam açıq, orta, yığılmış
+const gSnaps = () => { const h = $('#gsheet').offsetHeight; return [0, Math.round(h * .46), h - 112]; };
+function gSnap(i) { const el = $('#gsheet'); if (!el) return; GV.snap = i; el.style.setProperty('--y', gSnaps()[i] + 'px'); }
+// Maşını xəritənin görünən (vərəqdən yuxarı) hissəsinin ortasına gətir
+function centerOn(ll, zoom) {
+  const el = $('#gsheet'), full = $('#gmap').classList.contains('full');
+  const cover = el && !full ? Math.max(0, el.offsetHeight - gSnaps()[GV.snap]) : 0;
+  GV.map.setView(GV.map.unproject(GV.map.project(ll, zoom).add([0, cover / 2]), zoom), zoom, { animate: true });
 }
-const fitUnits = () => { const pts = GV.units.filter(u => u.lat != null).map(u => [u.lat, u.lon]); GV.sel = null; GV.map.closePopup(); if (pts.length) GV.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 }); };
+function paintSel() {
+  const el = $('#gsel'), u = GV.units.find(x => x.id === GV.sel);
+  if (!el) return;
+  if (!u) { el.innerHTML = ''; return; }
+  const st = unitState(u, GV.now);
+  el.innerHTML = `<div class="gsel"><div class="name"><span>${esc(unitTitle(u))}</span><span class="badge ${st.key}">${esc(st.text)}</span></div>
+    <p>${esc(u.address || 'ünvan tapılmadı')}<br>Son siqnal: ${tlabel(u.time * 1000)}</p>
+    <div class="row2"><button class="btn primary sm" data-act="unit" data-arg="${esc(u.id)}">Günlük yol</button><a class="btn ghost sm" href="https://www.google.com/maps/search/?api=1&query=${u.lat},${u.lon}" target="_blank" rel="noopener">Google Maps</a><button class="btn ghost sm" style="flex:0 0 48px" data-act="unsel" aria-label="Seçimi bağla">${ic('close', 'sm')}</button></div></div>`;
+}
+// Maşına yaxınlaş, məlumatını vərəqdə göstər və izləməyə başla
+function focusUnit(id) {
+  const u = GV.units.find(x => x.id === id);
+  if (!u || u.lat == null) return toast('Bu maşının yer məlumatı yoxdur');
+  GV.sel = id; haptic();
+  gSnap(1); $('.gsheet-body').scrollTop = 0;
+  drawUnits(); centerOn([u.lat, u.lon], Math.max(GV.map.getZoom(), 16));
+}
+const fitUnits = () => { const pts = GV.units.filter(u => u.lat != null).map(u => [u.lat, u.lon]); GV.sel = null; gSnap(2); drawUnits(); if (pts.length) GV.map.fitBounds(pts, { paddingTopLeft: [40, 60], paddingBottomRight: [40, 150], maxZoom: 15 }); };
 function drawUnits(r) {
-  GV.units = r.units;
-  const pts = [];
-  for (const u of r.units) {
+  if (r) { GV.units = r.units; GV.now = r.now; }
+  const pts = [], count = { go: 0, stop: 0, off: 0 };
+  $('#gmap').classList.toggle('glide', Boolean(r && GV.fitted)); // yalnız yeniləmədə sürüşsün
+  for (const u of GV.units) {
+    const st = unitState(u, GV.now); count[st.key]++;
     if (u.lat == null) continue;
-    const st = unitState(u, r.now), ll = [u.lat, u.lon];
+    const ll = [u.lat, u.lon], icon = carIcon(u, st, u.staff_name || u.name, GV.sel === u.id);
     pts.push(ll);
-    const icon = carIcon(u, st, u.staff_name || u.name);
     const mk = GV.markers[u.id] || L.marker(ll, { icon }).addTo(GV.map);
     GV.markers[u.id] = mk;
-    if (!mk._xan) { mk._xan = true; mk.on('click', () => focusUnit(u.id)); mk.on('popupclose', () => { if (GV.sel === u.id) GV.sel = null; }); }
-    mk.setLatLng(ll).setIcon(icon).bindPopup(unitPopup(u, st), { maxWidth: 230, autoPan: false });
-    if (GV.sel === u.id && GV.follow) GV.map.panTo(ll); // seçilmiş maşın izlənir
+    if (!mk._xan) { mk._xan = true; mk.on('click', () => focusUnit(u.id)); }
+    mk.setLatLng(ll).setIcon(icon).setZIndexOffset(GV.sel === u.id ? 600 : 0);
+    if (r && GV.sel === u.id && GV.follow) centerOn(ll, GV.map.getZoom()); // seçilmiş maşın izlənir
   }
-  if (!GV.fitted && pts.length) { GV.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 }); GV.fitted = true; }
-  $('#gcount').textContent = `${r.units.length} maşın · Wialon`;
-  $('#glist').innerHTML = r.units.map(u => { const st = unitState(u, r.now);
-    return lrow(art('transit', 'truck'), unitTitle(u), [u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'), u.ignition != null ? (u.ignition ? 'mühərrik işləyir' : 'mühərrik sönülü') : '', u.voltage != null ? u.voltage + ' V' : ''].filter(Boolean).join(' · '),
-      `<span class="badge" style="background:color-mix(in srgb, ${st.color} 14%, #fff);color:${st.color}">${esc(st.text)}</span><button class="iconbtn" data-act="unit" data-arg="${esc(u.id)}" aria-label="Ətraflı">${chev}</button>`, 'focus', u.id,
-      'background:var(--green-wash)'); }).join('') || '<div class="empty">Maşın tapılmadı</div>';
-  focusActions($('#glist'));
+  if (!GV.fitted && pts.length) { GV.map.fitBounds(pts, { paddingTopLeft: [40, 60], paddingBottomRight: [40, 150], maxZoom: 15 }); GV.fitted = true; }
+  $('#gcount').textContent = `${GV.units.length} maşın · Wialon`;
+  $('#gsum').textContent = [[count.go, 'hərəkətdə'], [count.stop, 'dayanıb'], [count.off, 'siqnalsız']].filter(x => x[0]).map(x => x.join(' ')).join(' · ');
+  $('#glist').innerHTML = GV.units.map(u => { const st = unitState(u, GV.now);
+    return `<div class="lrow" data-act="focus" data-arg="${esc(u.id)}"><span class="av ${st.key === 'go' ? 'on' : st.key === 'stop' ? 'warn' : ''}">${ic('truck', 'sm')}</span><div class="mn"><div class="hd"><b>${esc(unitTitle(u))}</b><span class="badge ${st.key}">${esc(st.text)}</span></div>
+      <small>${esc([u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'), u.ignition != null ? (u.ignition ? 'mühərrik işləyir' : 'mühərrik sönülü') : '', u.voltage != null ? u.voltage + ' V' : ''].filter(Boolean).join(' · '))}</small></div></div>`; }).join('') || '<div class="empty">Maşın tapılmadı</div>';
+  paintSel();
+  focusActions($('#gsheet'));
 }
 views.gps = async (_, current) => {
-  loading('Canlı xəritə');
+  loading('Canlı xəritə', true);
   const r = await get('gps');
   if (!current()) return;
-  if (!r.configured) return page({ title: 'Canlı xəritə', body: '<div class="empty">Wialon tokeni serverdə qurulmayıb.</div>' });
+  if (!r.configured) return page({ title: 'Canlı xəritə', body: `<div class="state">${ic('map')}<b>Xəritə qoşulmayıb</b><p>Wialon tokeni serverdə qurulmayıb.</p></div>` });
   await loadLeaflet();
   if (!current()) return;
   page({
-    title: 'Canlı xəritə',
-    body: `<div id="gmap" class="mapframe"></div>
-      <div class="sec"><h2>Maşınlar</h2><a id="gcount"></a></div><div class="card" id="glist"></div>
-      <div style="font-size:11.5px;color:var(--faint);margin:10px 4px">Hər 15 saniyədən bir yenilənir. Maşına toxunun — xəritə ona yaxınlaşır və izləyir; oxa toxunun — günlük yol və göstəricilər. Xəritəyə iki dəfə toxunmaq yaxınlaşdırır.</div>`,
-    a: { unit: id => go('unit', id), focus: id => { focusUnit(id); if (!$('#gmap').classList.contains('full')) $('#gmap').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } },
+    title: 'Canlı xəritə', sub: '<span id="gcount"></span>', flush: true,
+    body: `<div id="gmap" class="mapframe fill"></div>
+      <section class="gsheet" id="gsheet" aria-label="Maşınlar">
+        <div class="grab" role="button" tabindex="0" aria-label="Siyahını aç və ya yığ"></div>
+        <div class="gsheet-head"><h2>Maşınlar</h2><span id="gsum"></span></div>
+        <div class="gsheet-body"><div id="gsel"></div><div id="glist"></div>
+          <p class="hint">Hər 15 saniyədən bir yenilənir. Maşına toxunun — xəritə ona yaxınlaşır və izləyir. Xəritəyə iki dəfə toxunmaq yaxınlaşdırır.</p></div>
+      </section>`,
+    a: { unit: id => go('unit', id), focus: focusUnit, unsel: () => { GV.sel = null; drawUnits(); } },
   });
   GV.map?.remove();
   GV.follow = true;
   GV.map = mkMap('gmap', r.tiles, [
     ['map', 'Bütün maşınları göstər', fitUnits],
     ['pin', 'Seçilmiş maşını izlə (açıq/bağlı)', b => { GV.follow = !GV.follow; b.classList.toggle('off', !GV.follow); toast(GV.follow ? 'İzləmə açıqdır — seçilmiş maşın mərkəzdə saxlanır' : 'İzləmə bağlıdır'); }],
-  ]); GV.gurtam = GV.map.gurtam;
+  ], true); GV.gurtam = GV.map.gurtam;
   GV.markers = {}; GV.fitted = false; GV.sel = null;
+  // vərəq: tutacaq və başlıq dartılır; toxunuş yığılmış ↔ orta arasında dəyişir
+  const el = $('#gsheet'), drag = { min: () => 0, max: () => gSnaps()[2], start: () => gSnaps()[GV.snap],
+    end: (y, v) => { const sn = gSnaps(), from = sn[GV.snap];
+      if (Math.abs(y - from) < 5) return gSnap(GV.snap === 2 ? 1 : 2);
+      const i = Math.abs(v) > .4 ? Math.max(0, Math.min(2, GV.snap + (v > 0 ? 1 : -1))) : sn.indexOf(sn.reduce((a, b) => Math.abs(b - y) < Math.abs(a - y) ? b : a));
+      gSnap(i); haptic(); } };
+  dragY(el.querySelector('.grab'), el, drag); dragY(el.querySelector('.gsheet-head'), el, drag);
+  el.querySelector('.grab').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); gSnap(GV.snap === 2 ? 1 : 2); } };
+  gSnap(2);
   drawUnits(r);
-  // Yalnız markerlər və siyahı yenilənir — səhifə və xəritə yenidən çəkilmir
+  // Yalnız nişanlar və siyahı yenilənir — səhifə və xəritə yenidən çəkilmir
   timer = setInterval(async () => {
     try {
       const n = await get('gps');
@@ -926,7 +991,7 @@ views.gps = async (_, current) => {
 const UV = { map: null, date: null, layer: null };
 const dur = sec => { const mn = Math.round(sec / 60); return mn < 60 ? `${mn} dəq` : `${Math.floor(mn / 60)} s ${mn % 60} dəq`; };
 const hm = t => new Date(t * 1000).toLocaleTimeString('az', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Baku' });
-const stat = (icon, label, value, cls = '') => `<div class="st ${cls}"><div class="l">${ic(icon, 'sm')}${label}</div><div class="n num" style="font-size:20px">${value}</div></div>`;
+const stat = (icon, label, value, cls = '') => `<div class="st ${cls}"><div class="l">${ic(icon, 'sm')}${label}</div><div class="n num">${value}</div></div>`;
 const kv = (k, v) => v == null || v === '' ? '' : `<div class="kv"><span>${k}</span><b class="num">${esc(v)}</b></div>`;
 views.unit = async (id, current) => {
   if (!UV.date || UV.unit !== id) { UV.date = today(); UV.unit = id; }
@@ -938,28 +1003,26 @@ views.unit = async (id, current) => {
   const line = [...d.stops.map((x, i) => ({ ...x, stop: i + 1 })), ...d.trips].sort((a, b) => a.from - b.from);
   page({
     title: esc(unitTitle(u)),
-    body: `<div class="card" style="display:flex;align-items:center;gap:10px;padding:12px 14px">
-        <span class="badge" style="background:color-mix(in srgb, ${st.color} 14%, #fff);color:${st.color}">${esc(st.text)}</span>
-        <div style="flex:1;min-width:0;font-size:12.5px;color:var(--muted)">${esc(u.address || 'ünvan tapılmadı')}</div>
-        <a href="https://www.google.com/maps/search/?api=1&query=${u.lat},${u.lon}" target="_blank" rel="noopener" style="font-size:12px;font-weight:700;color:var(--green);white-space:nowrap">Xəritədə aç</a>
-      </div>
-      <div class="sec"><h2>Günlük yol</h2><input type="date" id="udate" value="${UV.date}" max="${today()}" class="dateinp"></div>
+    sub: `<span style="color:${st.color}">${esc(st.text)}</span> · ${esc(u.address || 'ünvan tapılmadı')}`,
+    body: `<div class="sec"><h2>Günlük yol</h2><input type="date" id="udate" value="${UV.date}" max="${today()}" class="dateinp" aria-label="Gün"></div>
       <div id="umap" class="mapframe"></div>
-      ${d.track.length > 1 ? `<div class="card play"><button class="iconbtn" id="pbtn" aria-label="Oynat">${ic('play', 'sm')}</button><input type="range" id="pos" min="0" max="${d.track.length - 1}" value="${d.track.length - 1}" aria-label="Günün vaxtı"><b class="num" id="pinfo"></b></div>` : ''}
+      ${d.track.length > 1 ? `<div class="card play"><button class="iconbtn" id="pbtn" aria-label="Oynat">${ic('play', 'sm')}</button>
+        <div class="track"><svg viewBox="0 0 100 44" preserveAspectRatio="none" aria-hidden="true"><path d="M0,44 ${d.track.map((p, i) => `L${(i / (d.track.length - 1) * 100).toFixed(2)},${(44 - p[3] / Math.max(1, d.maxSpeed) * 40).toFixed(1)}`).join(' ')} L100,44Z"/></svg>
+          <input type="range" id="pos" min="0" max="${d.track.length - 1}" value="${d.track.length - 1}" aria-label="Günün vaxtı"></div><b class="num" id="pinfo"></b></div>` : ''}
       <div class="statg" style="margin-top:12px">
-        ${stat('truck', 'Gedilən yol', d.km + ' km', 'accent')}
+        ${stat('truck', 'Gedilən yol', d.km + ' km')}
         ${stat('clock', 'Hərəkətdə', dur(d.moveSec))}
         ${stat('pin', 'Dayanacaq', `${d.stops.length} · ${dur(d.stopSec)}`)}
         ${stat('alert', 'Maks. sürət', d.maxSpeed + ' km/s', d.maxSpeed > 110 ? 'debt' : '')}
         ${u.ignParam ? stat('rotate', 'Mühərrik işləyib', dur(d.engineSec)) + stat('coin', 'Boş işləmə', dur(d.idleSec), d.idleSec > 3600 ? 'debt' : '') : ''}
       </div>
-      <div class="sec"><h2>${isToday ? 'Bu gün' : dlabel(UV.date)} — səfərlər və dayanacaqlar</h2><a>${d.points} siqnal</a></div>
-      <div class="card">${line.map(x => x.stop
-        ? lrow(`<b style="font-size:12px">${x.stop}</b>`, `${hm(x.from)} – ${hm(x.to)} · dayanıb ${dur(x.to - x.from)}`, x.address || 'ünvan tapılmadı', chev, 'stop', x.stop - 1, 'background:var(--amber);color:#fff')
-        : lrow(ic('truck', 'sm'), `${hm(x.from)} – ${hm(x.to)} · ${x.km} km`, `yolda ${dur(x.to - x.from)} · maks. ${x.maxSpeed} km/s`, '', '', '', 'background:var(--green);color:#fff')).join('')
-        || '<div class="empty">Bu gün üçün Wialon-da məlumat yoxdur</div>'}</div>
-      <div class="sec"><h2>Maşının göstəriciləri</h2><a>Wialon</a></div>
-      <div class="card" style="padding:4px 14px">
+      <div class="sec"><h2>${isToday ? 'Bu gün' : dlabel(UV.date)} — yol xətti</h2><span>${d.points} siqnal</span></div>
+      ${line.length ? `<div class="card tl">${line.map(x => x.stop
+        ? `<div class="stopn" data-act="stop" data-arg="${x.stop - 1}"><span class="node num">${x.stop}</span><div class="mn"><b class="num">${hm(x.from)} – ${hm(x.to)} · dayanıb ${dur(x.to - x.from)}</b><small>${esc(x.address || 'ünvan tapılmadı')}</small></div></div>`
+        : `<div class="trip"><span class="node">${next}</span><div class="mn"><b class="num">${hm(x.from)} – ${hm(x.to)} · ${x.km} km</b><small>yolda ${dur(x.to - x.from)} · maks. ${x.maxSpeed} km/s</small></div></div>`).join('')}</div>`
+        : `<div class="state">${ic('map')}<b>Məlumat yoxdur</b><p>Bu gün üçün Wialon-da yol məlumatı yoxdur.</p></div>`}
+      <div class="sec"><h2>Maşının göstəriciləri</h2><span>Wialon</span></div>
+      <div class="card list">
         ${kv('Dövlət nömrəsi', u.name)}${kv('Marka', u.model)}${kv('Sürücü', u.staff_name)}${kv('Zona', u.zone_id ? zn(u.zone_id) : '')}
         ${kv('Mühərrik (açar)', u.ignition == null ? '' : u.ignition ? 'işləyir' : 'sönülü')}
         ${kv('Akkumulyator', u.voltage != null ? u.voltage + ' V' + (u.voltage < 11.8 ? ' — zəifdir' : '') : '')}
@@ -973,7 +1036,7 @@ views.unit = async (id, current) => {
   $('#udate').onchange = e => { if (e.target.value) { UV.date = e.target.value; render(); } };
   UV.map?.remove(); UV.play = null;
   UV.map = mkMap('umap', r.tiles, [['map', 'Bütün yolu göstər', () => UV.fit()]]);
-  const green = getComputedStyle(document.documentElement).getPropertyValue('--green').trim() || '#0f7a45';
+  const green = getComputedStyle(document.documentElement).getPropertyValue('--pri').trim() || '#0a5fd0';
   const ll = p => [p[0], p[1]]; // iz nöqtəsi [enlik, uzunluq, vaxt, sürət] — Leaflet yalnız ilk ikisini qəbul edir
   if (d.track.length > 1) L.polyline(d.track.map(ll), { color: green, weight: 4, opacity: .85 }).addTo(UV.map);
   UV.stops = d.stops.map((x, i) => L.marker([x.lat, x.lon], { icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -10], html: `<div class="smark">${i + 1}</div>` }) })
@@ -1014,10 +1077,10 @@ views.more = () => {
   items.push(['settings', 'gear', 'Ayarlar', 'Parametrlər və tətbiq yeniləməsi']);
   page({
     title: 'Daha çox',
-    body: `<div class="card hello"><span class="ava">${ic(U().role === 'driver' ? 'truck' : U().role === 'super' ? 'shield' : 'user')}</span><div><b>${esc(U().name)}</b><div class="sub">${ROLE[U().role]} · ${esc(U().login)}</div></div></div>
-      <div class="card" style="margin-top:11px">${items.map(([id, icon, t, s]) => lrow(art(ART[id], icon), t, s, '<span class="row-chevron">' + ic('forward', 'sm') + '</span>', 'open', id)).join('')}</div>
-      <button class="btn ghost" style="margin-top:14px;color:var(--red);border-color:#f3cfcb" data-act="logout">Çıxış</button>`,
-    a: { open: id => go(id), logout: async () => { if (S.outbox.length && !confirm(`${S.outbox.length} göndərilməmiş əməliyyat var. Çıxsanız, yenidən daxil olanda göndəriləcək. Davam edilsin?`)) return; await http('POST', 'logout').catch(() => {}); logoutLocal(); } },
+    body: `<div class="card list"><div class="lrow"><span class="av pri">${esc(initials(U().name))}</span><div class="mn"><b>${esc(U().name)}</b><small>${ROLE[U().role]} · ${esc(U().login)}${U().zone_id ? ' · ' + esc(zn(U().zone_id)) : ''}</small></div></div></div>
+      <div class="card list" style="margin-top:12px">${items.map(([id, icon, t, sub]) => lrow(ic(icon, 'sm'), t, sub, next, 'open', id)).join('')}</div>
+      <button class="btn danger" style="margin-top:16px" data-act="logout">Çıxış</button>`,
+    a: { open: id => go(id), logout: async () => { if (!await ask('Hesabdan çıxılsın?', S.outbox.length ? `${S.outbox.length} göndərilməmiş əməliyyat var — yenidən daxil olanda göndəriləcək.` : '', 'Çıxış', true)) return; await http('POST', 'logout').catch(() => {}); logoutLocal(); } },
   });
 };
 
@@ -1027,8 +1090,8 @@ views.staff = async (_, current) => {
   if (!current()) return;
   page({
     title: 'İşçilər',
-    body: `<div class="card">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'super' ? 'shield' : 'user', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${s.zone_id ? ' · ' + zn(s.zone_id) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', 'edit', s.id)).join('')}</div>`,
-    fab: `<button class="fab" style="bottom:20px" data-act="add" aria-label="Yeni işçi">${ic('plus')}</button>`,
+    body: `<div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'super' ? 'shield' : 'user', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${s.zone_id ? ' · ' + zn(s.zone_id) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', 'edit', s.id)).join('')}</div>`,
+    fab: `<button class="topact" data-act="add">${ic('plus', 'sm')}Yeni</button>`,
     a: { add: () => go('staffForm', { role: 'seller', permissions: {}, active: true }), edit: id => go('staffForm', { ...rows.find(s => s.id === id) }) },
   });
 };
@@ -1037,18 +1100,18 @@ views.staffForm = s => {
   const has = p => p in s.permissions ? s.permissions[p] : (ROLE_DEFAULTS[s.role] || []).includes(p);
   page({
     title: s.id ? 'İşçini redaktə et' : 'Yeni işçi',
-    body: `<div class="eyebrow">MƏLUMAT</div>
+    body: `<h2 class="group">Məlumat</h2>
       ${field('user', 'Ad, soyad', inp('sname', s.name))}
       ${field('at', 'Giriş (login)', inp('slogin', s.login, 'autocapitalize="none" autocomplete="off"'))}
       ${field('lock', s.id ? 'Yeni parol (dəyişmək üçün)' : 'Parol (ən azı 6 simvol)', inp('spass', s.password, 'type="text" autocomplete="off"'))}
       ${field('phone', 'Telefon', inp('sphone', s.phone, 'type="tel"'))}
-      <div class="eyebrow">ROL</div>
-      <div class="chips" style="margin:0 1px 12px">${[['driver', 'truck', 'Sürücü'], ['seller', 'user', 'Satıcı'], ['super', 'shield', 'Super admin']].map(([k, i, l]) => `<span class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}">${l}</span>`).join('')}</div>
+      <h2 class="group">Rol</h2>
+      <div class="seg">${[['driver', 'Sürücü'], ['seller', 'Satıcı'], ['super', 'Super admin']].map(([k, l]) => `<button type="button" class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}" aria-pressed="${s.role === k}">${l}</button>`).join('')}</div>
       ${field('pin', 'Əsas zona', sel('szone', zonesActive(), s.zone_id, 'Zonasız'), chev)}
       ${field('map', 'Wialon maşın adı və ya ID', inp('swialon', s.wialon_unit_id, 'placeholder="Canlı xəritə üçün"'))}
-      ${s.role === 'super' ? '<div class="empty" style="padding:14px">Super admin bütün icazələrə malikdir</div>' : `<div class="eyebrow">İCAZƏLƏR</div><div class="card">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
-      <label class="check" style="margin:10px 4px"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label>`,
-    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}${s.id ? 'Yadda saxla' : 'İşçini yarat'}</button>`,
+      ${s.role === 'super' ? '<p class="hint">Super admin bütün icazələrə malikdir.</p>' : `<h2 class="group">İcazələr</h2><div class="card" style="padding:2px 14px">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
+      <div class="card" style="padding:2px 14px;margin-top:10px"><label class="check"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label></div>`,
+    foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}${s.id ? 'Yadda saxla' : 'İşçini yarat'}</button>`,
     a: {
       role: v => { keep(); s.role = v; s.permissions = {}; render(); },
       save: (_, el) => busy(el, async () => {
@@ -1066,11 +1129,11 @@ views.staffForm = s => {
 views.zones = () => {
   page({
     title: 'Zonalar',
-    body: `<div class="card">${S.boot.zones.map(z => lrow(ic('pin', 'sm'), z.name, z.active ? 'Aktiv' : 'Deaktiv', `<span class="tag" data-act="toggle" data-arg="${z.id}">${z.active ? 'söndür' : 'aktiv et'}</span>`, 'rename', z.id)).join('')}</div>`,
-    fab: `<button class="fab" style="bottom:20px" data-act="add" aria-label="Yeni zona">${ic('plus')}</button>`,
+    body: `<div class="card list">${S.boot.zones.map(z => lrow(ic('pin', 'sm'), z.name, z.active ? 'Aktiv' : 'Deaktiv', `<button type="button" class="tag" data-act="toggle" data-arg="${z.id}">${z.active ? 'Söndür' : 'Aktiv et'}</button>`, 'rename', z.id, z.active ? 'pri' : '')).join('') || '<div class="empty">Zona yoxdur</div>'}</div>`,
+    fab: `<button class="topact" data-act="add" >${ic('plus', 'sm')}Yeni</button>`,
     a: {
-      add: async () => { const name = prompt('Yeni zonanın adı:'); if (name?.trim()) { await send('POST', 'zones', { name }); await reboot(); } },
-      rename: async id => { const z = S.boot.zones.find(z => z.id === +id), name = prompt('Zonanın adı:', z.name); if (name?.trim() && name !== z.name) { await send('PUT', 'zones/' + id, { name, active: z.active }); await reboot(); } },
+      add: async () => { const name = await askText('Yeni zona'); if (name) { await send('POST', 'zones', { name }); await reboot(); } },
+      rename: async id => { const z = S.boot.zones.find(z => z.id === +id), name = await askText('Zonanın adı', z.name); if (name && name !== z.name) { await send('PUT', 'zones/' + id, { name, active: z.active }); await reboot(); } },
       toggle: async (id, el) => { el.dataset.act = ''; const z = S.boot.zones.find(z => z.id === +id); await send('PUT', 'zones/' + id, { name: z.name, active: !z.active }); await reboot(); },
     },
   });
@@ -1080,8 +1143,8 @@ async function reboot() { S.boot = await get('bootstrap', true); render(); }
 views.products = () => {
   page({
     title: 'Məhsullar',
-    body: `<div class="card">${S.boot.products.map(p => lrow(ic('drop', 'sm'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id)).join('')}</div>`,
-    fab: `<button class="fab" style="bottom:20px" data-act="add" aria-label="Yeni məhsul">${ic('plus')}</button>`,
+    body: `<div class="card list">${S.boot.products.map(p => lrow(ic('drop', 'sm'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id)).join('')}</div>`,
+    fab: `<button class="topact" data-act="add" >${ic('plus', 'sm')}Yeni</button>`,
     a: { add: () => go('productForm', { is_canister: true, active: true }), edit: id => go('productForm', { ...S.boot.products.find(p => p.id === +id) }) },
   });
 };
@@ -1089,9 +1152,9 @@ views.productForm = p => {
   page({
     title: p.id ? 'Məhsulu redaktə et' : 'Yeni məhsul',
     body: `${field('drop', 'Ad', inp('pname', p.name))}${field('coin', 'Qiymət (₼)', inp('pprice', p.price ?? '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
-      <label class="check" style="margin:4px"><input type="checkbox" id="pcan" ${p.is_canister ? 'checked' : ''}>Bidonlu məhsul (müştərinin bidon sayına təsir edir)</label>
-      <label class="check" style="margin:4px"><input type="checkbox" id="pact" ${p.active ? 'checked' : ''}>Aktivdir</label>`,
-    foot: `<button class="btn primary" style="box-shadow:none" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
+      <div class="card" style="padding:2px 14px"><label class="check"><input type="checkbox" id="pcan" ${p.is_canister ? 'checked' : ''}>Bidonlu məhsul (müştərinin bidon sayına təsir edir)</label>
+      <label class="check"><input type="checkbox" id="pact" ${p.active ? 'checked' : ''}>Aktivdir</label></div>`,
+    foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
     a: { save: (_, el) => busy(el, async () => { await send(p.id ? 'PUT' : 'POST', p.id ? 'products/' + p.id : 'products', { name: val('pname'), price: val('pprice'), is_canister: $('#pcan').checked, active: $('#pact').checked }); S.boot = await get('bootstrap', true); toast('Saxlanıldı'); back(); }) },
   });
 };
@@ -1105,28 +1168,29 @@ views.settings = async (_, current) => {
   const newer = rel.versionCode && sh && rel.versionCode > sh.code;
   page({
     title: 'Ayarlar',
-    body: `${P().admin ? `<div class="eyebrow">PARAMETRLƏR</div>
+    body: `<h2 class="group">Görünüş</h2>
+      <div class="seg" aria-label="Tema">${[['system', 'Sistem'], ['light', 'Açıq'], ['dark', 'Tünd']].map(([k, l]) => `<button type="button" class="chip ${load('theme', 'system') === k ? 'on' : ''}" data-act="theme" data-arg="${k}" aria-pressed="${load('theme', 'system') === k}">${l}</button>`).join('')}</div>
+      ${P().admin ? `<h2 class="group">Parametrlər</h2>
       ${field('drop', 'Bidon dəyəri (₼)', inp('s_canister_price', st.canister_price, 'type="number" inputmode="decimal" min="0"'))}
       ${field('phone', 'Günlük zəng limiti', inp('s_daily_call_limit', st.daily_call_limit, 'type="number" inputmode="numeric" min="0"'))}
       ${field('clock', 'Passiv müştəri müddəti (gün)', inp('s_inactive_days', st.inactive_days, 'type="number" inputmode="numeric" min="1"'))}
       <button class="btn ghost" data-act="saveSettings">Parametrləri saxla</button>
-      <div style="font-size:12px;color:var(--faint);margin:8px 4px">Məhsul qiymətləri: Daha çox → Məhsullar. Zonalar: Daha çox → Zonalar.</div>` : ''}
-      <div class="eyebrow">TƏTBİQ YENİLƏMƏSİ</div>
-      ${newer ? `<div class="card" style="border-color:var(--green-line);background:linear-gradient(135deg,var(--green-wash),#f4faf7)">
-          <div style="display:flex;align-items:center;gap:11px"><span style="width:42px;height:42px;border-radius:12px;background:var(--green);color:#fff;display:flex;align-items:center;justify-content:center;flex:none">${ic('dl')}</span>
-            <div><b style="font-size:14.5px">Yeni versiya hazırdır</b><div style="font-size:12.5px;color:var(--muted);margin-top:2px">v${esc(sh.name)} → <b class="num" style="color:var(--green-ink)">v${esc(rel.version)}</b> · xanliqlar.az</div></div></div>
-          ${rel.notes ? `<div style="font-size:12px;color:var(--muted);margin:10px 0 0;white-space:pre-line">${esc(rel.notes)}</div>` : ''}
-          <a class="btn primary" style="box-shadow:none;margin-top:12px;text-decoration:none" href="${esc(rel.apkUrl)}">${ic('rotate', 'sm')}İndi yenilə</a></div>` : ''}
-      ${field('spark', 'Cari versiya', `<b class="num">${sh ? esc(sh.name) : 'Veb'}</b>`, `<span class="tag" data-act="check">${newer ? 'yeniləmə var' : 'yoxla'}</span>`)}
-      ${!sh && rel.apkUrl ? `<a class="btn ghost" style="text-decoration:none" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}Android tətbiqini yüklə (v${esc(rel.version)})</a>` : ''}
-      ${P().admin ? `<div class="eyebrow">YENİ VERSİYA DƏRC ET</div>
-        <div class="card"><div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">Hazırkı: ${rel.version ? `v${esc(rel.version)} (kod ${rel.versionCode})` : 'yoxdur'}</div>
-          <input type="file" id="rfile" accept=".apk" style="font-size:13px;margin-bottom:10px;max-width:100%">
+      <p class="hint">Məhsul qiymətləri: Daha çox → Məhsullar. Zonalar: Daha çox → Zonalar.</p>` : ''}
+      <h2 class="group">Tətbiq yeniləməsi</h2>
+      ${newer ? `<div class="card" style="margin-bottom:8px"><div class="lrow"><span class="av pri">${ic('dl', 'sm')}</span><div class="mn"><b>Yeni versiya hazırdır</b><small class="num">v${esc(sh.name)} → v${esc(rel.version)} · xanliqlar.az</small></div></div>
+          ${rel.notes ? `<p class="hint" style="white-space:pre-line;margin-top:0">${esc(rel.notes)}</p>` : ''}
+          <a class="btn primary" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}İndi yenilə</a></div>` : ''}
+      ${field('spark', 'Cari versiya', `<b class="num">${sh ? esc(sh.name) : 'Veb'}</b>`, `<button type="button" class="tag" data-act="check">${newer ? 'Yeniləmə var' : 'Yoxla'}</button>`)}
+      ${!sh && rel.apkUrl ? `<a class="btn ghost" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}Android tətbiqini yüklə (v${esc(rel.version)})</a>` : ''}
+      ${P().admin ? `<h2 class="group">Yeni versiya dərc et</h2>
+        <div class="card"><p class="hint" style="margin-top:0">Hazırkı: ${rel.version ? `v${esc(rel.version)} (kod ${rel.versionCode})` : 'yoxdur'}</p>
+          <input type="file" id="rfile" accept=".apk" style="font-size:.86rem;margin-bottom:12px;max-width:100%">
           <div class="row2">${field('spark', 'Versiya', inp('rver', '', 'placeholder="1.0.1"'))}${field('spark', 'Kod', inp('rcode', '', 'type="number" placeholder="2"'))}</div>
           ${field('callout', 'Yeniliklər', inp('rnotes', '', 'placeholder="Qısa təsvir"'))}
           <button class="btn ghost" data-act="publish">${ic('dl', 'sm')}Dərc et</button></div>` : ''}
-      <button class="btn ghost" style="margin-top:14px;color:var(--red);border-color:#f3cfcb" data-act="logout">Çıxış</button>`,
+      <button class="btn danger" style="margin-top:14px" data-act="logout">Çıxış</button>`,
     a: {
+      theme: v => { store('theme', v); applyTheme(); render(); },
       check: () => { render(); toast('Yoxlanıldı'); },
       saveSettings: async () => { await send('PUT', 'settings', Object.fromEntries(['canister_price', 'daily_call_limit', 'inactive_days'].map(k => [k, val('s_' + k)]))); S.boot = await get('bootstrap', true); toast('Saxlanıldı'); },
       publish: (_, el) => busy(el, async () => {
@@ -1283,17 +1347,17 @@ views.talk = async (_, current) => {
   if (!current()) return;
   const name = id => (r.peers.find(p => p.id === id) || r.history.find(h => h.peer_id === id) || {}).name || (r.history.find(h => h.peer_id === id) || {}).peer_name;
   const status = h => h.status === 'answered' ? `danışıq ${Math.floor(h.seconds / 60)}:${String(h.seconds % 60).padStart(2, '0')}` : h.status === 'declined' ? 'rədd edildi' : h.status === 'busy' ? 'məşğul idi' : h.outgoing ? 'cavab verilmədi' : 'buraxılmış';
-  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${art(icon, icon)}</button>`;
+  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${ic(icon)}</button>`;
   page({
     title: 'Daxili zəng',
-    body: `<div class="sec"><h2>İşçilər</h2><a>${r.peers.filter(p => p.online).length} nəfər tətbiqdədir</a></div>
-      <div class="card">${r.peers.map(p => lrow(esc(initials(p.name)), p.name, `${ROLE[p.role]} · ${p.online ? 'tətbiqdədir' : 'tətbiqdə deyil'}`,
+    body: `<div class="sec"><h2>İşçilər</h2><span>${r.peers.filter(p => p.online).length} nəfər tətbiqdədir</span></div>
+      <div class="card list">${r.peers.map(p => lrow(esc(initials(p.name)), p.name, `${ROLE[p.role]} · ${p.online ? 'tətbiqdədir' : 'tətbiqdə deyil'}`,
         cbtn('audio', 'phone', p.id, 'Səsli zəng') + cbtn('video', 'video', p.id, 'Görüntülü zəng') + (p.phone ? `<a class="iconbtn cbtn" href="tel:${esc(p.phone)}" aria-label="Telefonla zəng">${ic('callout', 'sm')}</a>` : ''),
-        '', '', p.online ? 'background:var(--green);color:#fff' : '')).join('') || '<div class="empty">Başqa işçi yoxdur — "İşçilər" bölməsindən əlavə edin</div>'}</div>
+        '', '', p.online ? 'on' : '')).join('') || '<div class="empty">Başqa işçi yoxdur — "İşçilər" bölməsindən əlavə edin</div>'}</div>
       <div class="sec"><h2>Son zənglər</h2></div>
-      <div class="card">${r.history.map(h => lrow(ic(h.video ? 'video' : 'phone', 'sm'), h.peer_name, `${h.outgoing ? 'Gedən' : 'Gələn'} · ${status(h)} · ${tlabel(h.created_at)}`, chev,
-        h.video ? 'video' : 'audio', h.peer_id, h.status === 'missed' && !h.outgoing ? 'background:var(--red-wash);color:var(--red)' : '')).join('') || '<div class="empty">Hələ zəng olmayıb</div>'}</div>
-      <div style="font-size:11.5px;color:var(--faint);margin:10px 4px">Zəng internet üzərindən gedir və pulsuzdur. Qarşı tərəfin tətbiqi açıq olmalıdır — bağlıdırsa, zəng ona buraxılmış kimi görünür.</div>`,
+      <div class="card list">${r.history.map(h => lrow(ic(h.video ? 'video' : 'phone', 'sm'), h.peer_name, `${h.outgoing ? 'Gedən' : 'Gələn'} · ${status(h)} · ${tlabel(h.created_at)}`, next,
+        h.video ? 'video' : 'audio', h.peer_id, h.status === 'missed' && !h.outgoing ? 'bad' : '')).join('') || '<div class="empty">Hələ zəng olmayıb</div>'}</div>
+      <p class="hint">Zəng internet üzərindən gedir və pulsuzdur. Qarşı tərəfin tətbiqi açıq olmalıdır — bağlıdırsa, zəng ona buraxılmış kimi görünür.</p>`,
     a: { audio: id => callStart(id, name(id), false), video: id => callStart(id, name(id), true) },
   });
 };
@@ -1311,7 +1375,7 @@ addEventListener('online', () => { syncNotices(); flush().then(() => S.token && 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNotices(); });
 setInterval(() => { if (!document.hidden) syncNotices(); }, 45000);
 setInterval(flush, 30000);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js?v=106').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js?v=107').catch(() => {});
 if (window.visualViewport && !CSS.supports('height', '100dvh')) {
   const viewport = window.visualViewport;
   const fitViewport = () => {

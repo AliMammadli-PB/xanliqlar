@@ -33,8 +33,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(0xFFF5F5EF);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        applyBars(false);
         web = new WebView(this);
         setContentView(web);
 
@@ -128,15 +127,50 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        web.evaluateJavascript("Boolean(window.xanCloseOverlay && window.xanCloseOverlay())", handled -> {
-            if ("true".equals(handled)) return;
-            if (web.canGoBack()) web.goBack();
-            else super.onBackPressed();
+        // anonim sinif: dalvik-exchange (min SDK 23) lambda-nı çevirə bilmir
+        web.evaluateJavascript("Boolean(window.xanCloseOverlay && window.xanCloseOverlay())", new android.webkit.ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String handled) {
+                if ("true".equals(handled)) return;
+                if (web.canGoBack()) web.goBack();
+                else MainActivity.super.onBackPressed();
+            }
         });
+    }
+
+    /** Sistem panelləri tətbiqin temasına uyğun: açıq temada tünd ikonlar, tünd temada açıq. */
+    void applyBars(boolean dark) {
+        int bg = dark ? 0xFF090E16 : 0xFFF1F3F6;
+        getWindow().setStatusBarColor(bg);
+        getWindow().setNavigationBarColor(dark ? 0xFF121925 : 0xFFFFFFFF);
+        int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                | (android.os.Build.VERSION.SDK_INT >= 26 ? 0x10 /* LIGHT_NAVIGATION_BAR */ : 0);
+        getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : light);
     }
 
     /** Veb tətbiq quraşdırılmış versiyanı buradan oxuyur (Ayarlar → yeniləmə). */
     class Bridge {
+        /** Toxunuş titrəməsi: 0 yüngül, 1 uğur, 2 xəbərdarlıq. Sistemin "toxunuş titrəməsi" ayarına tabedir, icazə tələb etmir. */
+        @JavascriptInterface
+        public void haptic(final int kind) {
+            web.post(new Runnable() {
+                @Override
+                public void run() {
+                    web.performHapticFeedback(kind == 0 ? android.view.HapticFeedbackConstants.KEYBOARD_TAP
+                            : kind == 1 ? android.view.HapticFeedbackConstants.CONTEXT_CLICK
+                            : android.view.HapticFeedbackConstants.LONG_PRESS);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void theme(final int dark) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() { applyBars(dark == 1); }
+            });
+        }
+
         @JavascriptInterface
         public int versionCode() {
             try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Exception e) { return 0; }
