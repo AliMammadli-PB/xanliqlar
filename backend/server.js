@@ -553,10 +553,17 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
   '.apk': 'application/vnd.android.package-archive' };
 
+const ASSET_V = Math.max(...['app.js', 'app.css'].map(f => fs.statSync(path.join(__dirname, 'public', f)).mtimeMs)).toString(36);
 function serveFile(res, root, rel) {
   const file = path.join(root, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
   if (!file.startsWith(root) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return false;
   const ext = path.extname(file);
+  if (path.basename(file) === 'index.html') { // Cloudflare .js/.css fayllarını 4 saat keşləyir → ünvana versiya əlavə olunur, HTML isə keşlənmir
+    const html = fs.readFileSync(file, 'utf8').replace(/(app\.(?:js|css))"/g, `$1?v=${ASSET_V}"`);
+    res.writeHead(200, { 'Content-Type': MIME[ext], 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(html);
+    return true;
+  }
   res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Content-Length': fs.statSync(file).size,
     'Cache-Control': ext === '.apk' ? 'public, max-age=86400' : 'no-cache', 'X-Content-Type-Options': 'nosniff' });
   fs.createReadStream(file).pipe(res);

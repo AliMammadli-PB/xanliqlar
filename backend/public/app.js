@@ -587,13 +587,16 @@ const unitTitle = u => u.staff_name ? `${u.staff_name} · ${u.name}` : u.name;
 const unitPopup = (u, st) => `<b>${esc(unitTitle(u))}</b><br><span style="color:${st.color};font-weight:700">${esc(st.text)}</span><br>${esc(u.address || 'ünvan tapılmadı')}<br><small style="color:#5e6f67">Son siqnal: ${tlabel(u.time * 1000)}</small><br><a data-act="unit" data-arg="${esc(u.id)}" style="font-weight:700;cursor:pointer">Günlük yol və ətraflı →</a>`;
 // Xəritə: əsas qat Wialon-un öz xəritəsi (Gurtam Maps, {z} = 17 − zoom), ehtiyat OpenStreetMap
 function mkMap(id, tiles) {
-  const map = L.map(id, { scrollWheelZoom: false }).setView([40.4093, 49.8671], 11);
+  const map = L.map(id, { scrollWheelZoom: false, zoomControl: false }).setView([40.4093, 49.8671], 11);
   const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
   map.gurtam = tiles ? L.tileLayer(tiles, { maxZoom: 17, minZoom: 4, zoomReverse: true, attribution: 'Gurtam Maps · Wialon' }) : null;
+  L.control.zoom({ position: 'bottomleft' }).addTo(map);
   (map.gurtam || osm).addTo(map);
   if (map.gurtam) L.control.layers({ 'Wialon xəritəsi': map.gurtam, 'OpenStreetMap': osm }, null, { position: 'topright' }).addTo(map);
   return map;
 }
+const carIcon = (u, st, label) => L.divIcon({ className: '', iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14],
+  html: `<svg class="ucar" viewBox="0 0 24 24" style="transform:rotate(${u.course || 0}deg)"><rect x="7" y="2" width="10" height="20" rx="3.2" fill="#e5322d" stroke="#fff" stroke-width="1.4"/><rect x="8.6" y="5.2" width="6.8" height="4" rx="1" fill="#fff" opacity=".9"/><rect x="8.6" y="15.6" width="6.8" height="2.6" rx=".8" fill="#fff" opacity=".7"/></svg>${label ? `<div class="ulabel"><i style="background:${st.color}"></i>${esc(label)}</div>` : ''}` });
 function drawUnits(r) {
   GV.units = r.units;
   const pts = [];
@@ -601,10 +604,9 @@ function drawUnits(r) {
     if (u.lat == null) continue;
     const st = unitState(u, r.now), ll = [u.lat, u.lon];
     pts.push(ll);
-    const icon = L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 18], popupAnchor: [0, -16],
-      html: `<div class="umark" style="background:${st.color}">${ic('truck', 'sm')}</div><div class="ulabel">${esc(u.staff_name || u.name)}</div>` });
+    const icon = carIcon(u, st, u.staff_name || u.name);
     const mk = GV.markers[u.id] ??= L.marker(ll, { icon }).addTo(GV.map);
-    mk.setLatLng(ll).setIcon(icon).bindPopup(unitPopup(u, st));
+    mk.setLatLng(ll).setIcon(icon).bindPopup(unitPopup(u, st), { maxWidth: 230, autoPanPaddingTopLeft: [8, 8], autoPanPaddingBottomRight: [60, 8] });
   }
   if (!GV.fitted && pts.length) { GV.map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 }); GV.fitted = true; }
   $('#gcount').textContent = `${r.units.length} maşın · Wialon`;
@@ -693,7 +695,7 @@ views.unit = async id => {
   if (d.track.length > 1) L.polyline(d.track, { color: green, weight: 4, opacity: .85 }).addTo(UV.map);
   UV.stops = d.stops.map((x, i) => L.marker([x.lat, x.lon], { icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], popupAnchor: [0, -10], html: `<div class="smark">${i + 1}</div>` }) })
     .addTo(UV.map).bindPopup(`<b>Dayanacaq ${i + 1}</b><br>${hm(x.from)} – ${hm(x.to)} · ${dur(x.to - x.from)}<br>${esc(x.address || '')}`));
-  if (u.lat != null && isToday) L.marker([u.lat, u.lon], { zIndexOffset: 500, icon: L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 18], html: `<div class="umark" style="background:${st.color}">${ic('truck', 'sm')}</div>` }) }).addTo(UV.map);
+  if (u.lat != null && isToday) L.marker([u.lat, u.lon], { zIndexOffset: 500, icon: carIcon(u, st, u.name) }).addTo(UV.map);
   const pts = d.track.length ? d.track : u.lat != null ? [[u.lat, u.lon]] : [];
   if (pts.length) UV.map.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
 };
