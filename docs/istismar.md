@@ -2,7 +2,7 @@
 
 ## Ünvanlar
 - Tətbiq / admin panel: https://xanliqlar.az/app/ (brauzerdə admin panel, telefonda APK — eyni sistem)
-- APK: https://xanliqlar.az/app/releases/xanliqlar-1.0.8.apk (Ayarlar → "Android tətbiqini yüklə")
+- APK: https://xanliqlar.az/app/releases/xanliqlar-1.0.9.apk (Ayarlar → "Android tətbiqini yüklə")
 - Köhnə sayt və köhnə admin (xanliqlar.az) dəyişməyib, paralel işləyir.
 
 ## Server (`ssh pos`)
