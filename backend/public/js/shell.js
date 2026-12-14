@@ -44,7 +44,7 @@ function paintSync() {
   paintNotices();
   if (currentView().name === 'sync' && S.boot && S.token) render();
 }
-function setTab(name) { S.tab = name; S.stack = []; render(); }
+function setTab(name) { if (S.tab !== name || S.stack.length) page.nav = { dir: 'tab', at: performance.now() }; S.tab = name; S.stack = []; render(); }
 addEventListener('popstate', () => { S.stack.pop(); if (S.token && S.boot) render(); });
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
@@ -72,7 +72,7 @@ function tabs() {
   const p = P(), t = [];
   if (p.reports) t.push(['dash', 'İcmal', 'home']);
   if (p.orders || p.deliver) t.push(['orders', 'Sifarişlər', 'box']);
-  if (p.customers) t.push(['customers', 'Müştərilər', 'user']);
+  if (p.customers) t.push(['customers', 'Müştərilər', 'users']);
   if (p.calls && !p.reports) t.push(['calls', 'Zəng', 'phone']);
   if (p.deliver && !p.orders) t.push(['cash', 'Kassa', 'wallet']);
   return [...t.slice(0, 4), ['more', 'Daha çox', 'menu']];
@@ -86,12 +86,12 @@ function page({ title, sub = '', body, foot = '', fab = '', a = {}, pending = fa
   // İrəli/geri keçid animasiyası; skelet tez əvəz olunanda animasiya qaldığı yerdən davam edir
   const depth = S.stack.length, now = performance.now();
   if (root.dataset.depth != null && +root.dataset.depth !== depth) page.nav = { dir: depth > +root.dataset.depth ? 'fwd' : 'bwd', at: now };
-  const nav = page.nav && now - page.nav.at < 220 ? page.nav : null;
+  const nav = page.nav && now - page.nav.at < 240 ? page.nav : null;
   root.dataset.page = key; root.dataset.pending = String(pending); root.dataset.depth = depth;
   const sync = syncChip();
   root.innerHTML = `
     <header class="topbar${isSub ? ' sub' : ''}">
-      ${isSub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button>${ART[view.name] ? `<span class="screen-art">${art(ART[view.name])}</span>` : ''}` : '<span class="mark"><img src="logo.png" alt="" width="28" height="26"></span>'}
+      ${isSub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button>` : '<span class="mark"><img src="logo.png" alt="" width="28" height="26"></span>'}
       <h1 id="screen-title">${title}${sub ? `<small>${sub}</small>` : ''}</h1>
       <div class="topbar-actions">${sync}${fab}<button class="iconbtn notice-toggle" id="notice-toggle" data-act="notices" aria-label="Bildirişlər" aria-haspopup="dialog">
         ${ic('bell')}<span class="notice-count" id="notice-count" aria-hidden="true" hidden></span>
@@ -100,14 +100,29 @@ function page({ title, sub = '', body, foot = '', fab = '', a = {}, pending = fa
     <div class="offline" role="status" ${netOff() ? '' : 'hidden'}>${ic('offline', 'sm')}İnternet yoxdur — cihazdakı məlumat göstərilir, dəyişikliklər sonra göndəriləcək</div>
     <main class="body${bleed ? ' flush' : ''}${nav ? ' ' + nav.dir : ''}" ${nav ? `style="animation-delay:-${Math.round(now - nav.at)}ms"` : ''} aria-labelledby="screen-title" aria-busy="${pending}">${body}</main>
     ${foot ? `<div class="foot">${foot}</div>` : ''}
-    ${`<nav class="nav${isSub ? ' deep' : ''}" aria-label="Əsas menyu"><span class="nav-brand"><img src="logo.png" alt="" width="34" height="31">Xanlıqlar</span>${tabs().map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}" ${S.tab === id ? 'class="on" aria-current="page"' : ''}><span class="nav-icon">${art(ART[id], icon)}</span><span>${label}</span></button>`).join('')}</nav>`}`;
+    ${`<nav class="nav${isSub ? ' deep' : ''}" aria-label="Əsas menyu"><span class="nav-brand"><img src="logo.png" alt="" width="34" height="31">Xanlıqlar</span>${tabs().map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}" ${S.tab === id ? 'class="on" aria-current="page"' : ''}><span class="nav-icon">${ic(icon)}</span><span>${label}</span></button>`).join('')}</nav>`}`;
   acts = { back, tab: setTab, notices: showNotices, sync: () => { if (currentView().name !== 'sync') go('sync'); }, ...a };
   if (scroll) root.querySelector('.body').scrollTop = scroll;
   focusActions(root);
   paintNotices();
 }
-const SK = '<div class="sk" role="status" aria-label="Yüklənir"><i class="h"></i>' + '<div class="r"><i></i><div><i></i><i></i></div></div>'.repeat(6) + '</div>';
-const loading = (title, flush = false) => page({ title, pending: true, flush, body: flush ? '' : SK });
+// Skelet ekranın öz quruluşunu təkrarlayır: icmal, siyahı və ya profil
+const SK_ROW = '<div class="r"><i></i><div><i></i><i></i></div></div>';
+const SK = {
+  dash: '<i class="h"></i><div class="t2"><i></i><i></i></div><i class="c"></i>' + SK_ROW.repeat(3),
+  list: '<i class="s"></i><i class="g"></i>' + SK_ROW.repeat(8),
+  detail: '<div class="p"><i></i><div><i></i><i></i></div></div><div class="t2"><i></i><i></i></div><div class="t2"><i></i><i></i></div>' + SK_ROW.repeat(4),
+};
+const SK_OF = { dash: 'dash', reports: 'dash', cash: 'dash', debts: 'dash', customer: 'detail', order: 'detail', noticeOrder: 'detail', unit: 'detail', settings: 'detail' };
+const loading = (title, flush = false) => page({ title, pending: true, flush, body: flush ? '' : `<div class="sk" role="status" aria-label="Yüklənir">${SK[SK_OF[currentView().name] || 'list']}</div>` });
+// Boş vəziyyət: ikon, nə olduğu, nə etmək olar
+const empty = (icon, title, text = '', action = '') => `<div class="empty"><span class="ei">${ic(icon)}</span><b>${title}</b>${text ? `<p>${text}</p>` : ''}${action}</div>`;
+// Əsas göstərici lövhəsi: böyük rəqəm + (istəyə görə) irəliləyiş və kiçik göstəricilər
+const hero = (label, value, { bar, stats = [] } = {}) => `<section class="hero"><span class="hl">${label}</span><b class="hv num">${value}</b>
+  ${bar ? `<div class="hbar"><span>${bar[0]}</span><div class="progress"><i style="width:${bar[2] ? bar[1] / bar[2] * 100 : 0}%"></i></div><b class="num">${bar[1]} / ${bar[2]}</b></div>` : ''}
+  ${stats.length ? `<div class="hs">${stats.map(([l, v, cls = '']) => `<div><span>${l}</span><b class="num ${cls}">${v}</b></div>`).join('')}</div>` : ''}</section>`;
+// Süzgəc çipi: toxunanda alt vərəqdə seçim siyahısı açılır
+const pickChip = (act, label, all, set) => `<button type="button" class="chip${set ? ' set' : ''}" data-act="${act}" aria-haspopup="dialog"><span>${esc(set ? label : all)}</span>${chev}</button>`;
 const field = (icon, label, inner, extra = '', cls = '') => `<label class="field ${cls}"><span class="ic">${ic(icon, 'sm')}</span><div class="t"><small>${label}</small>${inner}</div>${extra}</label>`;
 const inp = (id, val = '', attrs = '') => `<input id="${id}" value="${esc(val)}" ${attrs}>`;
 const sel = (id, opts, val, first) => `<select id="${id}">${first != null ? `<option value="">${first}</option>` : ''}${opts.map(o => `<option value="${esc(o.id)}" ${String(o.id) === String(val ?? '') ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>`;
@@ -150,13 +165,13 @@ function paintNotices() {
   const list = $('#notice-list');
   if (!list) return;
   const active = document.activeElement?.dataset.noticeKey;
-  const icon = { order: 'box', missed: 'phone', release: 'dl', queue: 'rotate' }, pic = { order: 'orders', missed: 'phone' };
+  const icon = { order: 'box', missed: 'phone', release: 'dl', queue: 'rotate' };
   list.innerHTML = items.length ? items.map(item => `
     <button type="button" class="notice-row${notices.read.has(item.key) ? '' : ' unread'}" data-notice-key="${esc(item.key)}">
-      <span class="av${pic[item.kind] ? ' pic' : ''}">${art(pic[item.kind], icon[item.kind] || 'bell')}</span>
+      <span class="av">${ic(icon[item.kind] || 'bell', 'sm')}</span>
       <span class="notice-copy"><strong>${esc(item.label)}</strong><small>${esc(item.detail)}${item.at ? ' · ' + esc(tlabel(item.at)) : ''}</small></span>
       ${next}
-    </button>`).join('') : `<p class="notice-empty">${esc(notices.error || (notices.loaded ? 'Hələ bildiriş yoxdur.' : 'Bildirişlər yüklənir…'))}</p>`;
+    </button>`).join('') : (notices.error ? empty('offline', esc(notices.error)) : notices.loaded ? empty('bell', 'Bildiriş yoxdur', 'Yeni sifariş və buraxılmış zənglər burada görünəcək.') : '<div class="sk">' + SK_ROW.repeat(3) + '</div>');
   $('#notice-mark').hidden = !count;
   if (active) [...list.children].find(child => child.dataset.noticeKey === active)?.focus();
 }

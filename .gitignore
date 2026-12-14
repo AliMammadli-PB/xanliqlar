@@ -4,7 +4,7 @@
 # üçüncü tərəf APK (E-sistem) — repoya düşmür
 app-release.apk
 # real müştəri məlumatı olan ekran görüntüləri
-design/redesign-1.0.7/
+design/redesign-*/
 
 # Rust yığım qovluğu və yığılmış server faylı
 backend/target/

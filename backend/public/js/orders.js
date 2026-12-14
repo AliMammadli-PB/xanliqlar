@@ -34,22 +34,19 @@ function paintOrderWeek(mon, sun) {
       <div class="sec"><h2 class="num">${pd(mon).getMonth() === pd(sun).getMonth() ? pd(mon).getDate() + '–' + dlabel(sun) : dlabel(mon) + ' – ' + dlabel(sun)}</h2>
         <div class="weeknav"><button data-act="week" data-arg="-7" aria-label="Əvvəlki həftə">${ic('back', 'sm')}</button><button data-act="week" data-arg="7" aria-label="Növbəti həftə">${next}</button></div></div>
       <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i), n = live.filter(o => o.plan_date === day).length; return `<button type="button" class="day${day === OV.day ? ' on' : ''}${day === today() ? ' today' : ''}" data-act="day" data-arg="${day}" aria-pressed="${day === OV.day}" aria-label="${overviewDate(day)}, ${n} sifariş"><small>${DOW[pd(day).getDay()]}</small><span class="d num">${pd(day).getDate()}</span><span class="n num">${n || ''}</span></button>`; }).join('')}</div>
-      <h2 class="group">${overviewDate(OV.day)}</h2>
-      <dl class="ledger">
-        <div class="wrap"><dt>Çatdırılan</dt><dd class="num">${cnt('completed')} / ${dayLive.length}</dd><div class="progress"><i style="width:${dayLive.length ? cnt('completed') / dayLive.length * 100 : 0}%"></i></div></div>
-        <div><dt>Yığılan</dt><dd class="num">${m(dayRows.reduce((s, o) => s + o.paid, 0))}</dd></div>
-      </dl>
-      ${P().orders ? `<div class="filters" style="margin-top:12px">${sel('fdriver', S.boot.drivers, OV.driver, 'Bütün sürücülər')}${sel('fzone', zonesActive(), OV.zone, 'Bütün zonalar')}</div>` : ''}
+      <div class="daysum"><span>Çatdırılan</span><b class="num">${cnt('completed')} / ${dayLive.length}</b><div class="progress"><i style="width:${dayLive.length ? cnt('completed') / dayLive.length * 100 : 0}%"></i></div><span>Yığılan</span><b class="num">${m(dayRows.reduce((s, o) => s + o.paid, 0))}</b></div>
+      ${P().orders ? `<div class="chips">${pickChip('fdriver', (S.boot.drivers.find(d => String(d.id) === String(OV.driver)) || {}).name, 'Bütün sürücülər', OV.driver)}${pickChip('fzone', zn(OV.zone), 'Bütün zonalar', OV.zone)}</div>` : ''}
       <div class="seg" aria-label="Sifariş statusu">${[['pending', 'Gözləyən'], ['completed', 'Çatdırılıb'], ['cancelled', 'Ləğv']].map(([k, l]) => `<button type="button" class="chip ${OV.status === k ? 'on' : ''}" data-act="status" data-arg="${k}" aria-pressed="${OV.status === k}"><span>${l}</span><span class="ct num">${cnt(k)}</span></button>`).join('')}</div>
-      ${shown.length ? `<div class="card list">${shown.map(orderCard).join('')}</div>` : `<div class="state">${ic('box')}<b>Sifariş yoxdur</b><p>Bu gün üçün bu statusda sifariş yoxdur.</p></div>`}`,
+      ${shown.length ? `<div class="card list">${shown.map(orderCard).join('')}</div>` : empty(OV.status === 'completed' ? 'check' : 'box', { pending: 'Gözləyən sifariş yoxdur', completed: 'Hələ çatdırılan yoxdur', cancelled: 'Ləğv edilən yoxdur' }[OV.status], `${overviewDate(OV.day)} üçün bu bölmə boşdur.`, OV.status === 'pending' ? `<button class="btn tonal sm" data-act="new">${ic('plus', 'sm')}Yeni sifariş</button>` : '')}`,
     fab: `<button class="topact" data-act="new" aria-label="Yeni sifariş">${ic('plus', 'sm')}<span>Yeni</span></button>`,
     a: {
       day: v => { OV.day = v; paintOrderWeek(mon, sun); }, week: v => { OV.day = addDays(OV.day, +v); render(); },
       status: v => { OV.status = v; paintOrderWeek(mon, sun); }, new: () => go('newOrder', {}),
       order: id => go('order', OV.rows.find(o => o.id === +id)),
+      fdriver: async () => { const v = await choose('Sürücü', [{ id: '', name: 'Bütün sürücülər' }, ...S.boot.drivers], OV.driver); if (v !== undefined) { OV.driver = v; render(); } },
+      fzone: async () => { const v = await choose('Zona', [{ id: '', name: 'Bütün zonalar' }, ...zonesActive()], OV.zone); if (v !== undefined) { OV.zone = v; render(); } },
     },
   });
-  if (P().orders) { $('#fdriver').onchange = e => { OV.driver = e.target.value; render(); }; $('#fzone').onchange = e => { OV.zone = e.target.value; render(); }; }
 }
 
 views.noticeOrder = async (id, current) => {
@@ -128,8 +125,8 @@ views.newOrder = N => {
       ${prods.map(p => field('drop', `${m(p.price)}`, `<b>${esc(p.name)}</b>`, `<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1">−</button><b class="num">${N.items[p.id] || 0}</b><button type="button" data-act="qty" data-arg="${p.id}:1">+</button></span>`)).join('')}
       ${field('cal', 'Plan günü', inp('ndate', N.date, 'type="date"'))}
       ${P().orders ? `<h2 class="group">Sürücü</h2>${field('truck', 'Sürücü', sel('ndriver', S.boot.drivers.map(d => ({ id: d.id, name: `${d.name} · ${zn(d.zone_id)}` })), N.driver, 'Avtomatik (zonaya görə)'), chev, N.driver ? '' : 'auto')}` : ''}
-      ${field('callout', 'Qeyd', inp('nnote', N.note, 'placeholder="İstəyə görə"'))}
-      <div class="total" style="margin:16px 2px 4px"><span class="k">Yekun</span><span class="v num">${m(total)}</span></div>`,
+      ${field('note', 'Qeyd', inp('nnote', N.note, 'placeholder="İstəyə görə"'))}
+      <div class="total" style="margin:16px 0 4px"><span class="k">Yekun</span><span class="v num">${m(total)}</span></div>`,
     foot: `<button class="btn primary" data-act="create">${ic('check', 'sm')}${P().orders ? 'Yarat və sürücüyə göndər' : 'Sifarişi yarat'}</button>`,
     a: {
       pick: () => { keep(); go('pick', N); },
@@ -151,14 +148,14 @@ views.newOrder = N => {
 
 // Müştəri seçimi (yeni sifariş üçün)
 views.pick = N => {
-  page({ title: 'Müştəri seç', body: `<div class="search">${ic('search', 'sm')}<input id="pq" placeholder="Ad, telefon və ya nömrə" autofocus></div><div class="card list" id="plist"><div class="empty">Axtarmaq üçün yazın</div></div>`,
+  page({ title: 'Müştəri seç', body: `<div class="search">${ic('search', 'sm')}<input id="pq" placeholder="Ad, telefon və ya nömrə" autofocus></div><div class="card list dense" id="plist"></div>`,
     a: { choose: id => { N.customer = views.pick.rows.find(c => c.id === +id); N.zone = undefined; back(); } } });
   const search = async () => {
     const input = $('#pq'), query = input.value.trim();
     const { rows } = await get('customers?q=' + encodeURIComponent(query));
     if ($('#pq') !== input || input.value.trim() !== query) return;
     views.pick.rows = rows;
-    $('#plist').innerHTML = rows.map(c => lrow(esc(initials(c.name)), c.name, `${c.phone || ''} · ${zn(c.zone_id)}`, '', 'choose', c.id)).join('') || '<div class="empty">Tapılmadı</div>';
+    $('#plist').innerHTML = rows.map(c => lrow(esc(initials(c.name)), c.name, `${c.phone || ''} · ${zn(c.zone_id)}`, '', 'choose', c.id)).join('') || empty('search', 'Müştəri tapılmadı', 'Adı, telefonu və ya müştəri nömrəsini yoxlayın.');
   };
   $('#pq').oninput = () => { clearTimeout(views.pick.t); views.pick.t = setTimeout(() => search().catch(e => toast(e.message)), 300); };
   search().catch(() => {});

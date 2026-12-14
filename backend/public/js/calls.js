@@ -119,11 +119,13 @@ function callUI() {
     if (!el) return;
     el.querySelectorAll('video').forEach(video => { video.srcObject = null; });
     el.classList.add('closing');
+    applyTheme(); // sistem panelləri tətbiqin temasına qayıdır
     setTimeout(() => { if (el.classList.contains('closing')) el.remove(); }, 180);
     return;
   }
   if (!el) {
     el = document.createElement('div'); el.id = 'call'; document.body.append(el);
+    try { window.XanApp?.theme?.(1); } catch { /* köhnə qabıq */ } // zəng ekranı tünddür — sistem panelləri də
     el.addEventListener('click', e => { const b = e.target.closest('[data-c]'); if (b) Promise.resolve(callActs[b.dataset.c]()).catch(err => toast(err.message)); });
   }
   const label = { calling: 'Zəng edilir…', ringing: c.video ? 'Görüntülü zəng gəlir' : 'Səsli zəng gəlir', connecting: 'Qoşulur…', active: '00:00' }[c.state];
@@ -147,16 +149,16 @@ views.talk = async (_, current) => {
   if (!current()) return;
   const name = id => (r.peers.find(p => p.id === id) || r.history.find(h => h.peer_id === id) || {}).name || (r.history.find(h => h.peer_id === id) || {}).peer_name;
   const status = h => h.status === 'answered' ? `danışıq ${Math.floor(h.seconds / 60)}:${String(h.seconds % 60).padStart(2, '0')}` : h.status === 'declined' ? 'rədd edildi' : h.status === 'busy' ? 'məşğul idi' : h.outgoing ? 'cavab verilmədi' : 'buraxılmış';
-  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${art(icon === 'phone' || icon === 'video' ? icon : '', icon)}</button>`;
+  const cbtn = (act, icon, id, label) => `<button class="iconbtn cbtn" data-act="${act}" data-arg="${esc(id)}" aria-label="${label}">${ic(icon)}</button>`;
   page({
     title: 'Daxili zəng',
     body: `<div class="sec"><h2>İşçilər</h2><span>${r.peers.filter(p => p.online).length} nəfər əlçatandır</span></div>
       <div class="card list">${r.peers.map(p => lrow(esc(initials(p.name)), p.name, `${ROLE[p.role]} · ${p.online ? 'əlçatandır' : 'əlçatan deyil'}`,
-        cbtn('audio', 'phone', p.id, 'Səsli zəng') + cbtn('video', 'video', p.id, 'Görüntülü zəng') + (p.phone ? `<a class="iconbtn cbtn" href="tel:${esc(p.phone)}" aria-label="Telefonla zəng">${ic('callout', 'sm')}</a>` : ''),
-        '', '', p.online ? 'on' : '')).join('') || '<div class="empty">Başqa işçi yoxdur — "İşçilər" bölməsindən əlavə edin</div>'}</div>
+        cbtn('audio', 'phone', p.id, 'Səsli zəng') + cbtn('video', 'video', p.id, 'Görüntülü zəng') + (p.phone ? `<a class="iconbtn cbtn" href="tel:${esc(p.phone)}" aria-label="Telefonla zəng">${ic('callout')}</a>` : ''),
+        '', '', p.online ? 'on' : '')).join('') || empty('users', 'Başqa işçi yoxdur', 'Zəng etmək üçün "İşçilər" bölməsindən hesab əlavə edin.')}</div>
       <div class="sec"><h2>Son zənglər</h2></div>
       <div class="card list">${r.history.map(h => lrow(ic(h.video ? 'video' : 'phone', 'sm'), h.peer_name, `${h.outgoing ? 'Gedən' : 'Gələn'} · ${status(h)} · ${tlabel(h.created_at)}`, next,
-        h.video ? 'video' : 'audio', h.peer_id, h.status === 'missed' && !h.outgoing ? 'bad' : '')).join('') || '<div class="empty">Hələ zəng olmayıb</div>'}</div>
+        h.video ? 'video' : 'audio', h.peer_id, h.status === 'missed' && !h.outgoing ? 'bad' : '')).join('') || empty('phone', 'Hələ zəng olmayıb', 'Gələn, gedən və buraxılmış zənglər burada görünəcək.')}</div>
       <p class="hint">Zəng internet üzərindən gedir və pulsuzdur. Qarşı tərəfin tətbiqi bağlı olsa da zəng ona çatır (Android tətbiqi, hesaba giriş edilib). Telefonu sönülü və ya internetsizdirsə, zəng buraxılmış kimi görünür.</p>`,
     a: { audio: id => callStart(id, name(id), false), video: id => callStart(id, name(id), true) },
   });

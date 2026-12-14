@@ -65,10 +65,17 @@ Serverdə coturn işləyir (`systemctl status coturn`, ayar: `/etc/turnserver.co
 Tətbiqin `.env` faylında `TURN_URLS` və `TURN_SECRET` var; `TURN_SECRET` coturn-dakı `static-auth-secret` ilə eyni olmalıdır. Server cihazlara 12 saatlıq müvəqqəti parol verir (`GET /api/rtc/ice`). Açarı dəyişəndə hər iki faylı yeniləyin → `systemctl restart coturn && pm2 restart xanliqlar-app`.
 Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 
+## İnterfeys (dizayn sistemi v3, 1.1.2)
+- Rənglər, ölçülər və komponentlər `backend/public/app.css`-dədir; açıq və tünd tema eyni dəyişənlərin iki dəstidir (zümrüd yaşılı, antrasit, qırıq ağ). Yeni rəng lazım olanda dəyişən əlavə edin, ekranda hərfi rəng yazmayın.
+- Yazı yalnız iki çəkidədir: 400 və 500 (`fonts/sans-400.woff2`, `sans-500.woff2` — Noto Sans, "ə" və "₼" daxil alt dəst). Başqa çəki yazılsa da 500 göstərilir.
+- İkonlar bir xətt dəstidir: `index.html`-dəki `<symbol>`-lar, koddan `ic('ad')`. Şəkil ikon istifadə olunmur.
+- Təkrar işlənən hissələr `js/shell.js`-dədir: `hero` (əsas göstərici lövhəsi), `empty` (boş vəziyyət), `pickChip` + `choose` (süzgəc çipi və alt vərəqdə seçim), skeletlər (`SK`).
+- Alt menyu 56 px-dir və klaviatura açılanda gizlənir. Düymə mətni sığmayanda iki sətrə keçir, yan-yana düymələr dar ekranda alt-alta düzülür.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
-- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–07: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt, bağlı tətbiqdə gələn zəng. Əvvəlcə: `adb shell dumpsys deviceidle whitelist +az.xanliqlar.app` və `adb shell appops set az.xanliqlar.app USE_FULL_SCREEN_INTENT allow` (sistem pəncərələri axını kəsməsin).
+- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–07: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt, bağlı tətbiqdə gələn zəng. Əvvəlcə: `adb shell dumpsys deviceidle whitelist +az.xanliqlar.app` və `adb shell appops set az.xanliqlar.app USE_FULL_SCREEN_INTENT allow` (sistem pəncərələri axını kəsməsin). 07 zamanı eyni hesabla başqa açıq sessiya (məs. brauzer) olmasın — zəngi o tutur.
 
 ## Müştəri köçürməsi
 `./xanliqlar-server --migrate-customers /var/www/xanliqlar/data/customers.json` — təkrar işlədilə bilər, yalnız yeni müştəriləri əlavə edir.

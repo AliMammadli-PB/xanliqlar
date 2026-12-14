@@ -115,7 +115,7 @@ function drawUnits(r) {
   $('#gcount').textContent = `${GV.units.length} maşın · Wialon`;
   $('#gsum').textContent = [[count.go, 'hərəkətdə'], [count.stop, 'dayanıb'], [count.off, 'siqnalsız']].filter(x => x[0]).map(x => x.join(' ')).join(' · ');
   $('#glist').innerHTML = GV.units.map(u => { const st = unitState(u, GV.now);
-    return `<div class="lrow" data-act="focus" data-arg="${esc(u.id)}"><span class="av pic">${art('transit')}</span><div class="mn"><div class="hd"><b>${esc(unitTitle(u))}</b><span class="badge ${st.key}">${esc(st.text)}</span></div>
+    return `<div class="lrow" data-act="focus" data-arg="${esc(u.id)}"><span class="av ${st.key === 'go' ? 'on' : st.key === 'stop' ? 'warn' : ''}">${ic('truck', 'sm')}</span><div class="mn"><div class="hd"><b>${esc(unitTitle(u))}</b><span class="badge ${st.key}">${esc(st.text)}</span></div>
       <small>${esc([u.address || (u.zone_id ? zn(u.zone_id) : 'ünvan tapılmadı'), u.ignition != null ? (u.ignition ? 'mühərrik işləyir' : 'mühərrik sönülü') : '', u.voltage != null ? u.voltage + ' V' : ''].filter(Boolean).join(' · '))}</small></div></div>`; }).join('') || '<div class="empty">Maşın tapılmadı</div>';
   paintSel();
   focusActions($('#gsheet'));

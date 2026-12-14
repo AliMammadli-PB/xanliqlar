@@ -13,8 +13,8 @@ views.more = () => {
   items.push(['settings', 'gear', 'Ayarlar', 'Parametrlər və tətbiq yeniləməsi']);
   page({
     title: 'Daha çox',
-    body: `<div class="card list"><div class="lrow"><span class="av pri">${esc(initials(U().name))}</span><div class="mn"><b>${esc(U().name)}</b><small>${ROLE[U().role]} · ${esc(U().login)}${U().zone_id ? ' · ' + esc(zn(U().zone_id)) : ''}</small></div></div></div>
-      <div class="card list" style="margin-top:12px">${items.map(([id, icon, t, sub]) => lrow(art(ART[id], icon), t, sub, next, 'open', id, ART[id] ? 'pic' : '')).join('')}</div>
+    body: `<header class="prof"><span class="pav">${esc(initials(U().name))}</span><div class="pt"><h2>${esc(U().name)}</h2><small>${ROLE[U().role]} · ${esc(U().login)}${U().zone_id ? ' · ' + esc(zn(U().zone_id)) : ''}</small></div></header>
+      <div class="card list">${items.map(([id, icon, t, sub]) => lrow(ic(icon, 'sm'), t, sub, next, 'open', id, 'pri')).join('')}</div>
       <button class="btn danger" style="margin-top:16px" data-act="logout">Çıxış</button>`,
     a: { open: id => go(id), logout: async () => { if (!await ask('Hesabdan çıxılsın?', S.outbox.length ? `${S.outbox.length} göndərilməmiş əməliyyat var — yenidən daxil olanda göndəriləcək.` : '', 'Çıxış', true)) return; await http('POST', 'logout').catch(() => {}); logoutLocal(); } },
   });
@@ -65,7 +65,7 @@ views.staffForm = s => {
 views.zones = () => {
   page({
     title: 'Zonalar',
-    body: `<div class="card list">${S.boot.zones.map(z => lrow(ic('pin', 'sm'), z.name, z.active ? 'Aktiv' : 'Deaktiv', `<button type="button" class="tag" data-act="toggle" data-arg="${z.id}">${z.active ? 'Söndür' : 'Aktiv et'}</button>`, 'rename', z.id, z.active ? 'pri' : '')).join('') || '<div class="empty">Zona yoxdur</div>'}</div>`,
+    body: `<div class="card list">${S.boot.zones.map(z => lrow(ic('pin', 'sm'), z.name, z.active ? 'Aktiv' : 'Deaktiv', `<button type="button" class="tag" data-act="toggle" data-arg="${z.id}">${z.active ? 'Söndür' : 'Aktiv et'}</button>`, 'rename', z.id, z.active ? 'pri' : '')).join('') || empty('pin', 'Zona yoxdur', 'Zonalar müştəriləri və sürücüləri ərazi üzrə bölür.', `<button class="btn tonal sm" data-act="add">${ic('plus', 'sm')}Zona əlavə et</button>`)}</div>`,
     fab: `<button class="topact" data-act="add" >${ic('plus', 'sm')}Yeni</button>`,
     a: {
       add: async () => { const name = await askText('Yeni zona'); if (name) { await send('POST', 'zones', { name }); await reboot(); } },
@@ -79,7 +79,7 @@ async function reboot() { S.boot = await get('bootstrap', true); render(); }
 views.products = () => {
   page({
     title: 'Məhsullar',
-    body: `<div class="card list">${S.boot.products.map(p => lrow(art('bottle'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id, 'pic')).join('')}</div>`,
+    body: `<div class="card list">${S.boot.products.map(p => lrow(ic('drop', 'sm'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id, p.active ? 'pri' : '')).join('') || empty('drop', 'Məhsul yoxdur', 'Sifariş yaratmaq üçün ən azı bir məhsul lazımdır.', `<button class="btn tonal sm" data-act="add">${ic('plus', 'sm')}Məhsul əlavə et</button>`)}</div>`,
     fab: `<button class="topact" data-act="add" >${ic('plus', 'sm')}Yeni</button>`,
     a: { add: () => go('productForm', { is_canister: true, active: true }), edit: id => go('productForm', { ...S.boot.products.find(p => p.id === +id) }) },
   });
@@ -113,16 +113,16 @@ views.settings = async (_, current) => {
       <button class="btn ghost" data-act="saveSettings">Parametrləri saxla</button>
       <p class="hint">Məhsul qiymətləri: Daha çox → Məhsullar. Zonalar: Daha çox → Zonalar.</p>` : ''}
       <h2 class="group">Tətbiq yeniləməsi</h2>
-      ${newer ? `<div class="card" style="margin-bottom:8px"><div class="lrow"><span class="av pri">${ic('dl', 'sm')}</span><div class="mn"><b>Yeni versiya hazırdır</b><small class="num">v${esc(sh.name)} → v${esc(rel.version)} · xanliqlar.az</small></div></div>
+      ${newer ? `<div class="card" style="margin-bottom:8px"><div class="lrow" style="padding-top:0"><span class="av pri">${ic('dl', 'sm')}</span><div class="mn"><b>Yeni versiya hazırdır</b><small class="num">v${esc(sh.name)} → v${esc(rel.version)} · xanliqlar.az</small></div></div>
           ${rel.notes ? `<p class="hint" style="white-space:pre-line;margin-top:0">${esc(rel.notes)}</p>` : ''}
           <a class="btn primary" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}İndi yenilə</a></div>` : ''}
-      ${field('spark', 'Cari versiya', `<b class="num">${sh ? esc(sh.name) : 'Veb'}</b>`, `<button type="button" class="tag" data-act="check">${newer ? 'Yeniləmə var' : 'Yoxla'}</button>`)}
-      ${!sh && rel.apkUrl ? `<a class="btn ghost" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}Android tətbiqini yüklə (v${esc(rel.version)})</a>` : ''}
+      ${field('info', 'Cari versiya', `<b class="num">${sh ? esc(sh.name) : 'Veb'}</b>`, `<button type="button" class="tag" data-act="check">${newer ? 'Yeniləmə var' : 'Yoxla'}</button>`)}
+      ${!sh && rel.apkUrl ? `<a class="btn ghost" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}Android tətbiqi · v${esc(rel.version)}</a>` : ''}
       ${P().admin ? `<h2 class="group">Yeni versiya dərc et</h2>
         <div class="card"><p class="hint" style="margin-top:0">Hazırkı: ${rel.version ? `v${esc(rel.version)} (kod ${rel.versionCode})` : 'yoxdur'}</p>
           <input type="file" id="rfile" accept=".apk" style="font-size:.86rem;margin-bottom:12px;max-width:100%">
-          <div class="row2">${field('spark', 'Versiya', inp('rver', '', 'placeholder="1.0.1"'))}${field('spark', 'Kod', inp('rcode', '', 'type="number" placeholder="2"'))}</div>
-          ${field('callout', 'Yeniliklər', inp('rnotes', '', 'placeholder="Qısa təsvir"'))}
+          <div class="row2" style="margin-bottom:8px">${field('info', 'Versiya', inp('rver', '', 'placeholder="1.0.1"'))}${field('info', 'Kod', inp('rcode', '', 'type="number" placeholder="2"'))}</div>
+          ${field('note', 'Yeniliklər', inp('rnotes', '', 'placeholder="Qısa təsvir"'))}
           <button class="btn ghost" data-act="publish">${ic('dl', 'sm')}Dərc et</button></div>` : ''}
       <button class="btn danger" style="margin-top:14px" data-act="logout">Çıxış</button>`,
     a: {

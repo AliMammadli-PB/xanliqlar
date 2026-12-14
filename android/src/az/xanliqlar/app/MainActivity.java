@@ -275,9 +275,9 @@ public class MainActivity extends Activity {
 
     /** Sistem panelləri tətbiqin temasına uyğun: açıq temada tünd ikonlar, tünd temada açıq. */
     void applyBars(boolean dark) {
-        int bg = dark ? 0xFF090E16 : 0xFFF1F3F6;
+        int bg = dark ? 0xFF121517 : 0xFFF6F4EF;
         getWindow().setStatusBarColor(bg);
-        getWindow().setNavigationBarColor(dark ? 0xFF121925 : 0xFFFFFFFF);
+        getWindow().setNavigationBarColor(bg);
         int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
                 | (android.os.Build.VERSION.SDK_INT >= 26 ? 0x10 /* LIGHT_NAVIGATION_BAR */ : 0);
         getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : light);

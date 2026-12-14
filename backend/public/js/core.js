@@ -43,23 +43,13 @@ function toast(msg) {
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3200);
 }
 // Toxunuş əks-səsi: APK-da sistem haptikası (icazə tələb etmir), brauzerdə vibrasiya. 0 — toxunuş, 1 — uğur, 2 — xəbərdarlıq
-// Şəkilli ikonlar (yaşıl-krem dəst). Adı olmayan yerdə xətt ikonu qalır.
-const ART = {
-  dash: 'overview', orders: 'orders', customers: 'customers', more: 'more', order: 'orders', newOrder: 'orders',
-  customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', debts: 'debt',
-  cash: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
-  talk: 'video', staff: 'staff', staffForm: 'staff', zones: 'zones', products: 'bottle', productForm: 'bottle', settings: 'settings',
-};
-const art = (name, fallback) => name
-  ? `<img class="art art-${name}" src="art/r105/${name}.webp" alt="" width="40" height="40" draggable="false">`
-  : ic(fallback, 'sm');
 const haptic = (kind = 0) => { try { window.XanApp?.haptic ? XanApp.haptic(kind) : navigator.vibrate?.(kind ? [12, 40, 18] : 8); } catch { /* dəstəklənmir */ } };
 // Tema: sistem / açıq / tünd (Ayarlar-dan dəyişir)
 const THEME = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const pref = load('theme', 'system'), dark = pref === 'dark' || (pref === 'system' && THEME.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  document.querySelector('meta[name="theme-color"]').content = dark ? '#090e16' : '#f1f3f6';
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#121517' : '#f6f4ef';
   try { window.XanApp?.theme?.(dark ? 1 : 0); } catch { /* köhnə qabıq */ }
   dispatchEvent(new Event('xan-theme'));
 }
@@ -87,12 +77,17 @@ function sheet(html, onClose) {
   d.addEventListener('cancel', e => { e.preventDefault(); d.shut(); });
   d.addEventListener('click', e => { const r = d.getBoundingClientRect(); if (e.target === d && (e.clientY < r.top || e.clientX < r.left || e.clientX > r.right)) d.shut(); });
   dragY(d.querySelector('.grab'), d, { max: () => d.offsetHeight, end: (y, v) => (y > d.offsetHeight * .3 || v > .5) ? d.shut() : d.style.setProperty('--y', '0px') });
-  document.body.append(d); d.showModal();
+  d.tabIndex = -1; document.body.append(d); d.showModal(); d.focus(); // fokus vərəqin özündə: ilk sətirdə çərçivə görünməsin
   return d;
 }
 const ask = (title, msg = '', ok = 'Bəli', danger = false) => new Promise(res => {
   const d = sheet(`<h2>${esc(title)}</h2>${msg ? `<p class="msg">${esc(msg)}</p>` : ''}<div class="row2" style="margin-top:14px"><button class="btn ghost" data-r="0">Ləğv et</button><button class="btn ${danger ? 'danger' : 'primary'}" data-r="1">${esc(ok)}</button></div>`, r => res(!!r));
   d.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) d.shut(b.dataset.r === '1'); });
+});
+// Seçim menyusu: opts — [{ id, name, sub?, icon?, danger? }]; seçilənin id-si qayıdır (bağlananda undefined)
+const choose = (title, opts, current) => new Promise(res => {
+  const d = sheet(`<h2>${esc(title)}</h2><div class="menu">${opts.map((o, i) => `<button type="button" data-i="${i}" class="${String(o.id) === String(current ?? '\0') ? 'on' : ''}${o.danger ? ' danger' : ''}">${o.icon ? ic(o.icon) : ''}<span>${esc(o.name)}${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span>${ic('check', 'tick')}</button>`).join('')}</div>`, r => res(r));
+  d.addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (b) d.shut(opts[b.dataset.i].id); });
 });
 const askText = (title, value = '') => new Promise(res => {
   const d = sheet(`<h2>${esc(title)}</h2><form>${field('pin', 'Ad', inp('ask-text', value, 'required autocomplete="off"'))}<div class="row2" style="margin-top:14px"><button type="button" class="btn ghost" data-r="0">Ləğv et</button><button class="btn primary">Saxla</button></div></form>`, r => res(r || null));
