@@ -47,7 +47,7 @@ views.dash = async (_, current) => {
       <div class="sec"><h2>Son 7 gün satış</h2><button type="button" class="tag" data-act="reports">Hesabatlar</button></div>
       ${chart(r.week)}
       <div class="sec"><h2>Sürücülər bu gün</h2>${P().gps ? '<button type="button" class="tag" data-act="gps">Canlı xəritə</button>' : ''}</div>
-      <div class="card list">${r.drivers.map(d => `<div class="lrow"><span class="av${d.total && d.done === d.total ? ' on' : ''}">${esc(initials(d.name))}</span><div class="mn"><b>${esc(d.name)}</b><small>${esc(zn(d.zone_id))}</small><div class="meter"><i style="width:${d.total ? d.done / d.total * 100 : 0}%"></i></div></div><span class="rt num">${d.done} / ${d.total}<small>çatdırılıb</small></span></div>`).join('')
+      <div class="card list">${r.drivers.map(d => `<div class="lrow"><span class="av${d.total && d.done === d.total ? ' on' : ''}">${esc(initials(d.name))}</span><div class="mn"><b>${esc(d.name)}</b><small>${esc(zns(d))}</small><div class="meter"><i style="width:${d.total ? d.done / d.total * 100 : 0}%"></i></div></div><span class="rt num">${d.done} / ${d.total}<small>çatdırılıb</small></span></div>`).join('')
         || empty('truck', 'Sürücü yoxdur', 'Sürücü hesabı əlavə edəndə günlük irəliləyişi burada görünəcək.', P().admin ? '<button class="btn tonal sm" data-act="staff">İşçi əlavə et</button>' : '')}</div>`,
     a: { reports: () => go('reports'), gps: () => go('gps'), debts: () => go('debts'), orders: () => setTab('orders'), staff: () => go('staff') },
   });

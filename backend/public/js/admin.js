@@ -13,8 +13,8 @@ views.more = () => {
   items.push(['settings', 'gear', 'Ayarlar', 'Parametrlər və tətbiq yeniləməsi']);
   page({
     title: 'Daha çox',
-    body: `<header class="prof"><span class="pav">${esc(initials(U().name))}</span><div class="pt"><h2>${esc(U().name)}</h2><small>${ROLE[U().role]} · ${esc(U().login)}${U().zone_id ? ' · ' + esc(zn(U().zone_id)) : ''}</small></div></header>
-      <div class="card list">${items.map(([id, icon, t, sub]) => lrow(ic(icon, 'sm'), t, sub, next, 'open', id, 'pri')).join('')}</div>
+    body: `<header class="prof"><span class="pav">${esc(initials(U().name))}</span><div class="pt"><h2>${esc(U().name)}</h2><small>${ROLE[U().role]} · ${esc(U().login)}${zoneIds(U()).length ? ' · ' + esc(zns(U())) : ''}</small></div></header>
+      <div class="card list">${items.map(([id, icon, t, sub]) => lrow(ART[id] ? art(ART[id]) : ic(icon, 'sm'), t, sub, next, 'open', id, ART[id] ? 'pic' : 'pri')).join('')}</div>
       <button class="btn danger" style="margin-top:16px" data-act="logout">Çıxış</button>`,
     a: { open: id => go(id), logout: async () => { if (!await ask('Hesabdan çıxılsın?', S.outbox.length ? `${S.outbox.length} göndərilməmiş əməliyyat var — yenidən daxil olanda göndəriləcək.` : '', 'Çıxış', true)) return; await http('POST', 'logout').catch(() => {}); logoutLocal(); } },
   });
@@ -26,13 +26,14 @@ views.staff = async (_, current) => {
   if (!current()) return;
   page({
     title: 'İşçilər',
-    body: `<div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'super' ? 'shield' : 'user', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${s.zone_id ? ' · ' + zn(s.zone_id) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', 'edit', s.id)).join('')}</div>`,
+    body: `<div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'super' ? 'shield' : 'user', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${zoneIds(s).length ? ' · ' + zns(s) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', 'edit', s.id)).join('')}</div>`,
     fab: `<button class="topact" data-act="add">${ic('plus', 'sm')}Yeni</button>`,
     a: { add: () => go('staffForm', { role: 'seller', permissions: {}, active: true }), edit: id => go('staffForm', { ...rows.find(s => s.id === id) }) },
   });
 };
 views.staffForm = s => {
-  const keep = () => { if ($('#sname')) Object.assign(s, { name: val('sname'), login: val('slogin'), password: $('#spass').value, phone: val('sphone'), zone_id: val('szone'), wialon_unit_id: val('swialon') }); document.querySelectorAll('[data-perm]').forEach(c => { s.permissions[c.dataset.perm] = c.checked; }); };
+  s.zone_ids = s.zones ?? zoneIds(s); s.zones = s.zone_ids; // seçilmiş zonalar (bir neçə ola bilər)
+  const keep = () => { if ($('#sname')) Object.assign(s, { name: val('sname'), login: val('slogin'), password: $('#spass').value, phone: val('sphone'), wialon_unit_id: val('swialon') }); document.querySelectorAll('[data-perm]').forEach(c => { s.permissions[c.dataset.perm] = c.checked; }); };
   const has = p => p in s.permissions ? s.permissions[p] : (ROLE_DEFAULTS[s.role] || []).includes(p);
   page({
     title: s.id ? 'İşçini redaktə et' : 'Yeni işçi',
@@ -43,16 +44,19 @@ views.staffForm = s => {
       ${field('phone', 'Telefon', inp('sphone', s.phone, 'type="tel"'))}
       <h2 class="group">Rol</h2>
       <div class="seg">${[['driver', 'Sürücü'], ['seller', 'Satıcı'], ['super', 'Super admin']].map(([k, l]) => `<button type="button" class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}" aria-pressed="${s.role === k}">${l}</button>`).join('')}</div>
-      ${field('pin', 'Əsas zona', sel('szone', zonesActive(), s.zone_id, 'Zonasız'), chev)}
+      <h2 class="group">Zonalar</h2>
+      <div class="chips wrap" style="margin:0 0 4px">${zonesActive().map(z => `<span class="chip ${s.zones.includes(z.id) ? 'on' : ''}" data-act="szone" data-arg="${z.id}" role="button" aria-pressed="${s.zones.includes(z.id)}">${esc(z.name)}</span>`).join('')}</div>
+      <p class="hint" style="margin-top:0">Bir neçə zona seçmək olar. Sürücü bu zonaların müştərilərini görür, yeni sifariş avtomatik ona təyin olunur.</p>
       ${field('map', 'Wialon maşın adı və ya ID', inp('swialon', s.wialon_unit_id, 'placeholder="Canlı xəritə üçün"'))}
       ${s.role === 'super' ? '<p class="hint">Super admin bütün icazələrə malikdir.</p>' : `<h2 class="group">İcazələr</h2><div class="card" style="padding:2px 14px">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
       <div class="card" style="padding:2px 14px;margin-top:10px"><label class="check"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label></div>`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}${s.id ? 'Yadda saxla' : 'İşçini yarat'}</button>`,
     a: {
       role: v => { keep(); s.role = v; s.permissions = {}; render(); },
+      szone: v => { keep(); const i = s.zones.indexOf(+v); i < 0 ? s.zones.push(+v) : s.zones.splice(i, 1); render(); },
       save: (_, el) => busy(el, async () => {
         keep();
-        const body = { ...s, active: $('#sactive').checked, zone_id: s.zone_id || null, permissions: s.role === 'super' ? {} : s.permissions };
+        const body = { ...s, active: $('#sactive').checked, zone_id: s.zones[0] || null, zone_ids: s.zones, permissions: s.role === 'super' ? {} : s.permissions };
         if (!body.name || !body.login) return toast('Ad və login boş ola bilməz');
         if (!s.id && (body.password || '').length < 6) return toast('Parol ən azı 6 simvol olmalıdır');
         await send(s.id ? 'PUT' : 'POST', s.id ? 'staff/' + s.id : 'staff', body);
@@ -79,7 +83,7 @@ async function reboot() { S.boot = await get('bootstrap', true); render(); }
 views.products = () => {
   page({
     title: 'Məhsullar',
-    body: `<div class="card list">${S.boot.products.map(p => lrow(ic('drop', 'sm'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id, p.active ? 'pri' : '')).join('') || empty('drop', 'Məhsul yoxdur', 'Sifariş yaratmaq üçün ən azı bir məhsul lazımdır.', `<button class="btn tonal sm" data-act="add">${ic('plus', 'sm')}Məhsul əlavə et</button>`)}</div>`,
+    body: `<div class="card list">${S.boot.products.map(p => lrow(art('bottle'), p.name, p.active ? (p.is_canister ? 'Bidonlu məhsul' : 'Aktiv') : 'Deaktiv', `<span class="rt num">${m(p.price)}</span>`, 'edit', p.id, 'pic')).join('') || empty('drop', 'Məhsul yoxdur', 'Sifariş yaratmaq üçün ən azı bir məhsul lazımdır.', `<button class="btn tonal sm" data-act="add">${ic('plus', 'sm')}Məhsul əlavə et</button>`)}</div>`,
     fab: `<button class="topact" data-act="add" >${ic('plus', 'sm')}Yeni</button>`,
     a: { add: () => go('productForm', { is_canister: true, active: true }), edit: id => go('productForm', { ...S.boot.products.find(p => p.id === +id) }) },
   });

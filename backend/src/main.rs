@@ -203,7 +203,7 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
                 Done::Out(v) => v,
             },
             // Sifariş yaratma və çatdırma bir neçə addımdır → öz tranzaksiyasında
-            None if matches!(name, "POST /api/orders" | "POST /api/orders/:id/complete") => {
+            None if matches!(name, "POST /api/orders" | "POST /api/orders/:id/complete" | "PUT /api/orders/:id" | "DELETE /api/orders/:id") => {
                 let mut db = Db::Tx(app.pool.begin().await?);
                 let v = routes::route(app, name, &c, &mut db).await?;
                 db.commit().await?;

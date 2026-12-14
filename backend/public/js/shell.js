@@ -1,6 +1,6 @@
 'use strict';
 // ── naviqasiya ──────────────────────────────────────────────────────────────
-let acts = {}, timer = null, renderVersion = 0;
+let acts = {}, timer = null, renderVersion = 0, pageMotion = null;
 const views = {};
 function currentView() { return S.stack[S.stack.length - 1] || { name: S.tab }; }
 function render() {
@@ -44,7 +44,12 @@ function paintSync() {
   paintNotices();
   if (currentView().name === 'sync' && S.boot && S.token) render();
 }
-function setTab(name) { if (S.tab !== name || S.stack.length) page.nav = { dir: 'tab', at: performance.now() }; S.tab = name; S.stack = []; render(); }
+function setTab(name) {
+  S.tab = name; S.stack = [];
+  const nav = $('#app .nav');
+  if (nav) updateTabs(nav, false);
+  render();
+}
 addEventListener('popstate', () => { S.stack.pop(); if (S.token && S.boot) render(); });
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
@@ -52,10 +57,12 @@ document.addEventListener('click', e => {
   const fn = acts[el.dataset.act];
   if (!fn) return;
   if (el.matches('button, .chip, .tag, .lrow, .order')) haptic();
-  Promise.resolve(fn(el.dataset.arg, el)).catch(err => { haptic(2); toast(err.message); });
+  (async () => fn(el.dataset.arg, el))().catch(err => { haptic(2); toast(err.message); });
 });
 
+document.addEventListener('pointerdown', () => document.documentElement.classList.add('pointer-input'), true);
 document.addEventListener('keydown', e => {
+  if (e.key === 'Tab' || e.key.startsWith('Arrow')) document.documentElement.classList.remove('pointer-input');
   if (e.key !== 'Enter' && e.key !== ' ') return;
   const el = e.target.closest('[data-act][role="button"]');
   if (!el || e.target !== el || el.matches('button, a[href], input')) return;
@@ -70,37 +77,140 @@ function focusActions(container) {
 
 function tabs() {
   const p = P(), t = [];
-  if (p.reports) t.push(['dash', 'İcmal', 'home']);
+  if (p.reports) t.push(['dash', 'İcmal', 'dashboard']);
   if (p.orders || p.deliver) t.push(['orders', 'Sifarişlər', 'box']);
   if (p.customers) t.push(['customers', 'Müştərilər', 'users']);
   if (p.calls && !p.reports) t.push(['calls', 'Zəng', 'phone']);
   if (p.deliver && !p.orders) t.push(['cash', 'Kassa', 'wallet']);
   return [...t.slice(0, 4), ['more', 'Daha çox', 'menu']];
 }
-// Səhifə çərçivəsi. Kök tablarda alt naviqasiya, alt səhifələrdə "geri".
+// Menyu DOM-u səhifə dəyişəndə yerində qalır: rəng nişanı əvvəlki düymədən yenisinə keçir.
+const wideMenu = matchMedia('(min-width: 1000px)');
+let observedMenu;
+let tabFrame = 0;
+
+function placeTabMarker(nav) {
+  const marker = nav.querySelector('.nav-marker');
+  const active = nav.querySelector('[aria-current="page"]');
+  const target = wideMenu.matches ? active : active?.querySelector('.nav-icon');
+  const frame = nav.getBoundingClientRect(), rect = target?.getBoundingClientRect();
+  if (!rect?.width || !frame.width) {
+    marker.hidden = true;
+    nav.classList.remove('tracked');
+    return;
+  }
+  marker.style.left = '0';
+  marker.style.top = '0';
+  marker.style.width = rect.width + 'px';
+  marker.style.height = rect.height + 'px';
+  marker.style.transform = `translate(${rect.left - frame.left - nav.clientLeft}px,${rect.top - frame.top - nav.clientTop}px)`;
+  marker.hidden = false;
+  nav.classList.add('tracked');
+}
+
+function queueTabMarker(nav) {
+  cancelAnimationFrame(tabFrame);
+  tabFrame = requestAnimationFrame(() => { if (nav.isConnected) placeTabMarker(nav); });
+}
+const tabObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+  if (observedMenu?.isConnected) placeTabMarker(observedMenu);
+}) : null;
+addEventListener('resize', () => { if (observedMenu?.isConnected) queueTabMarker(observedMenu); });
+
+function updateTabs(nav, deep) {
+  const items = tabs(), signature = items.map(item => item[0]).join(',');
+  if (nav.dataset.tabs !== signature) {
+    nav.dataset.tabs = signature;
+    nav.innerHTML = '<span class="nav-marker" aria-hidden="true" hidden></span><span class="nav-brand"><img src="logo.png" alt="" width="34" height="31">Xanlıqlar</span>' +
+      items.map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}"><span class="nav-icon">${art(ART[id], icon)}</span><span>${label}</span></button>`).join('');
+  }
+  nav.classList.toggle('deep', deep);
+  nav.querySelectorAll('[data-act="tab"]').forEach(button => {
+    const active = S.tab === button.dataset.arg;
+    button.classList.toggle('on', active);
+    if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+  });
+  if (observedMenu !== nav) {
+    tabObserver?.disconnect();
+    tabObserver?.observe(nav);
+    observedMenu = nav;
+  }
+  queueTabMarker(nav);
+}
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let waveTimer;
+document.addEventListener('click', e => {
+  if (reducedMotion.matches || e.defaultPrevented) return;
+  const control = e.target.closest('button, a.btn, [data-act].lrow, [data-act].order, [data-act].chip, [data-act].tag');
+  if (!control || control.disabled || control.closest('dialog[open], #call') || !control.getClientRects().length) return;
+  const rect = control.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  $('#tap-color')?.remove();
+  clearTimeout(waveTimer);
+  const wave = document.createElement('span');
+  wave.id = 'tap-color';
+  wave.setAttribute('aria-hidden', 'true');
+  if (control.matches('.primary, .topact, .day.on, .danger.btn')) wave.className = 'on-solid';
+  const x = e.detail ? Math.min(rect.width, Math.max(0, e.clientX - rect.left)) : rect.width / 2;
+  const y = e.detail ? Math.min(rect.height, Math.max(0, e.clientY - rect.top)) : rect.height / 2;
+  const radius = Math.hypot(Math.max(x, rect.width - x), Math.max(y, rect.height - y));
+  Object.assign(wave.style, {
+    left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px',
+    borderRadius: getComputedStyle(control).borderRadius
+  });
+  const ink = document.createElement('i');
+  Object.assign(ink.style, { left: x + 'px', top: y + 'px', width: 2 * radius + 'px', height: 2 * radius + 'px' });
+  wave.append(ink); document.body.append(wave);
+  waveTimer = setTimeout(() => wave.remove(), 370);
+}, true);
+
+// Keçidin vaxtı yeni ekran çəkiləndə başlayır. Şəbəkə və yenilənmə onu təkrarlamır.
+function sceneFor(root, key, pending) {
+  const now = performance.now();
+  if (root.dataset.page !== key) {
+    if (!root.dataset.page) pageMotion = null;
+    else {
+      const depth = S.stack.length, previousDepth = Number(root.dataset.depth);
+      const order = tabs().map(tab => tab[0]);
+      const delta = depth !== previousDepth ? depth - previousDepth : order.indexOf(S.tab) - order.indexOf(root.dataset.tab);
+      pageMotion = { key, at: now, direction: delta < 0 ? -1 : 1 };
+    }
+  }
+  if (pageMotion?.key === key && (root.dataset.page !== key || root.dataset.pending === 'true')) {
+    const elapsed = Math.round(now - pageMotion.at);
+    if (elapsed < 285) return { type: 'scene', style: `--scene-x:${pageMotion.direction * 18}px;animation-delay:-${elapsed}ms` };
+    if (!pending) return { type: 'scene-ready', style: '' };
+  }
+  return null;
+}
+
 function page({ title, sub = '', body, foot = '', fab = '', a = {}, pending = false, flush: bleed = false }) {
   const isSub = S.stack.length > 0, view = currentView();
   const root = $('#app'), key = `${view.name}:${typeof view.arg === 'object' ? view.arg?.id ?? '' : view.arg ?? ''}`;
   const changed = root.dataset.page !== key || root.dataset.pending === 'true';
   const scroll = !pending && !changed ? (root.querySelector('.body')?.scrollTop || 0) : 0;
-  // İrəli/geri keçid animasiyası; skelet tez əvəz olunanda animasiya qaldığı yerdən davam edir
-  const depth = S.stack.length, now = performance.now();
-  if (root.dataset.depth != null && +root.dataset.depth !== depth) page.nav = { dir: depth > +root.dataset.depth ? 'fwd' : 'bwd', at: now };
-  const nav = page.nav && now - page.nav.at < 240 ? page.nav : null;
-  root.dataset.page = key; root.dataset.pending = String(pending); root.dataset.depth = depth;
-  const sync = syncChip();
-  root.innerHTML = `
+  const scene = sceneFor(root, key, pending);
+  root.dataset.page = key; root.dataset.pending = String(pending); root.dataset.depth = S.stack.length; root.dataset.tab = S.tab;
+  const content = document.createElement('template');
+  content.innerHTML = `
     <header class="topbar${isSub ? ' sub' : ''}">
-      ${isSub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button>` : '<span class="mark"><img src="logo.png" alt="" width="28" height="26"></span>'}
+      ${isSub ? `<button class="iconbtn" data-act="back" aria-label="Geri">${ic('back')}</button>${ART[view.name] ? `<span class="screen-art">${art(ART[view.name])}</span>` : ''}` : '<span class="mark"><img src="logo.png" alt="" width="28" height="26"></span>'}
       <h1 id="screen-title">${title}${sub ? `<small>${sub}</small>` : ''}</h1>
-      <div class="topbar-actions">${sync}${fab}<button class="iconbtn notice-toggle" id="notice-toggle" data-act="notices" aria-label="Bildirişlər" aria-haspopup="dialog">
+      <div class="topbar-actions">${syncChip()}${fab}<button class="iconbtn notice-toggle" id="notice-toggle" data-act="notices" aria-label="Bildirişlər" aria-haspopup="dialog">
         ${ic('bell')}<span class="notice-count" id="notice-count" aria-hidden="true" hidden></span>
       </button></div>
     </header>
     <div class="offline" role="status" ${netOff() ? '' : 'hidden'}>${ic('offline', 'sm')}İnternet yoxdur — cihazdakı məlumat göstərilir, dəyişikliklər sonra göndəriləcək</div>
-    <main class="body${bleed ? ' flush' : ''}${nav ? ' ' + nav.dir : ''}" ${nav ? `style="animation-delay:-${Math.round(now - nav.at)}ms"` : ''} aria-labelledby="screen-title" aria-busy="${pending}">${body}</main>
-    ${foot ? `<div class="foot">${foot}</div>` : ''}
-    ${`<nav class="nav${isSub ? ' deep' : ''}" aria-label="Əsas menyu"><span class="nav-brand"><img src="logo.png" alt="" width="34" height="31">Xanlıqlar</span>${tabs().map(([id, label, icon]) => `<button type="button" data-act="tab" data-arg="${id}" ${S.tab === id ? 'class="on" aria-current="page"' : ''}><span class="nav-icon">${ic(icon)}</span><span>${label}</span></button>`).join('')}</nav>`}`;
+    <main class="body${bleed ? ' flush' : ''}${scene ? ' ' + scene.type : ''}"${scene?.style ? ` style="${scene.style}"` : ''} aria-labelledby="screen-title" aria-busy="${pending}">${body}</main>
+    ${foot ? `<div class="foot">${foot}</div>` : ''}`;
+  const nav = root.querySelector('.nav') || document.createElement('nav');
+  nav.classList.add('nav');
+  nav.setAttribute('aria-label', 'Əsas menyu');
+  for (const child of [...root.children]) { if (child !== nav) child.remove(); }
+  if (nav.parentNode !== root) root.append(nav);
+  root.insertBefore(content.content, nav);
+  updateTabs(nav, isSub);
   acts = { back, tab: setTab, notices: showNotices, sync: () => { if (currentView().name !== 'sync') go('sync'); }, ...a };
   if (scroll) root.querySelector('.body').scrollTop = scroll;
   focusActions(root);
@@ -165,10 +275,10 @@ function paintNotices() {
   const list = $('#notice-list');
   if (!list) return;
   const active = document.activeElement?.dataset.noticeKey;
-  const icon = { order: 'box', missed: 'phone', release: 'dl', queue: 'rotate' };
+  const icon = { order: 'box', missed: 'phone', release: 'dl', queue: 'rotate' }, pic = { order: 'orders', missed: 'phone' };
   list.innerHTML = items.length ? items.map(item => `
     <button type="button" class="notice-row${notices.read.has(item.key) ? '' : ' unread'}" data-notice-key="${esc(item.key)}">
-      <span class="av">${ic(icon[item.kind] || 'bell', 'sm')}</span>
+      <span class="av${pic[item.kind] ? ' pic' : ''}">${pic[item.kind] ? art(pic[item.kind]) : ic(icon[item.kind] || 'bell', 'sm')}</span>
       <span class="notice-copy"><strong>${esc(item.label)}</strong><small>${esc(item.detail)}${item.at ? ' · ' + esc(tlabel(item.at)) : ''}</small></span>
       ${next}
     </button>`).join('') : (notices.error ? empty('offline', esc(notices.error)) : notices.loaded ? empty('bell', 'Bildiriş yoxdur', 'Yeni sifariş və buraxılmış zənglər burada görünəcək.') : '<div class="sk">' + SK_ROW.repeat(3) + '</div>');

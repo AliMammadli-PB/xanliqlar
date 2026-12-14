@@ -160,3 +160,9 @@ CREATE TABLE IF NOT EXISTS ops (
   response jsonb,
   at       timestamptz NOT NULL DEFAULT now()
 );
+
+-- v1.2: sürücünün bir neçə zonası, çatdırmada qaytarılan bidon sayı (geri qaytarma üçün), satışsız "boş bidon götürmə" tapşırığı
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS zone_ids integer[] NOT NULL DEFAULT '{}';
+UPDATE staff SET zone_ids = ARRAY[zone_id] WHERE zone_id IS NOT NULL AND zone_ids = '{}';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS returned integer;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup boolean NOT NULL DEFAULT false;

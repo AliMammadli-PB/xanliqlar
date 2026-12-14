@@ -1,0 +1,97 @@
+# 1.2.0 yenilikləri: gün yekunu (su/ünvan), sifarişdə dəyişiklik və zəng seçimi, ödənişi qəbul edən, satışsız tapşırıq,
+# bir neçə nömrə, işçinin zonaları. 01-giris-dən sonra işləyir; sınaq bazasında bu günə gözləyən və çatdırılmış sifariş olmalıdır.
+appId: az.xanliqlar.app
+---
+- launchApp
+- extendedWaitUntil:
+    visible: ".*Bu gün yığılan.*"
+    timeout: 20000
+- tapOn: "Sifarişlər"
+- extendedWaitUntil:
+    visible: ".*Ünvan.*"
+    timeout: 10000
+- assertVisible: ".*ədəd.*"
+- takeScreenshot: 30-gun-yekunu
+- tapOn:
+    text: ".*Gözləyir.*"
+    index: 0
+- extendedWaitUntil:
+    visible: ".*Çatdırıldı.*"
+    timeout: 10000
+- tapOn: "Zəng"
+- extendedWaitUntil:
+    visible: ".*WhatsApp.*"
+    timeout: 5000
+- assertVisible: ".*Adi zəng.*"
+- takeScreenshot: 31-zeng-secimi
+- back
+- scrollUntilVisible:
+    element: ".*Dəyişikliyi saxla.*"
+    direction: DOWN
+    centerElement: true
+- assertVisible: ".*Plan günü.*"
+- takeScreenshot: 32-sifaris-deyisiklik
+- back
+- tapOn: "Çatdırılıb.*"
+- tapOn:
+    text: ".*#.*Çatdı.*"
+    index: 0
+- extendedWaitUntil:
+    visible: ".*Ödənişi qəbul edən.*"
+    timeout: 10000
+- takeScreenshot: 33-odenisi-qebul-eden
+- back
+- tapOn: "Yeni.*"
+- extendedWaitUntil:
+    visible: ".*Satışsız.*"
+    timeout: 10000
+- tapOn: ".*Satışsız.*"
+- extendedWaitUntil:
+    visible: ".*Tapşırığı yarat.*"
+    timeout: 5000
+- takeScreenshot: 34-satissiz-tapsiriq
+- back
+- tapOn: "Müştərilər"
+- extendedWaitUntil:
+    visible: ".*Borclu.*"
+    timeout: 10000
+- tapOn: "Ad və ya telefon axtar.*"
+- inputText: "Elmira"
+- hideKeyboard
+- extendedWaitUntil:
+    visible: ".*994.*"
+    timeout: 10000
+- takeScreenshot: 35-musteri-siyahi
+- tapOn:
+    text: ".*Elmira.*994.*"
+    index: 0
+- extendedWaitUntil:
+    visible: ".*Redaktə.*"
+    timeout: 10000
+- takeScreenshot: 36-musteri
+- tapOn: "Redaktə"
+- extendedWaitUntil:
+    visible: ".*Daha bir nömrə.*"
+    timeout: 10000
+- tapOn: ".*Daha bir nömrə.*"
+- hideKeyboard
+- takeScreenshot: 37-musteri-nomreler
+- back
+- back
+- tapOn: "Daha çox"
+- scrollUntilVisible:
+    element: ".*Sürücü və satıcı hesabları.*"
+    direction: DOWN
+    centerElement: true
+- takeScreenshot: 38-daha-cox
+- tapOn: ".*Sürücü və satıcı hesabları.*"
+- extendedWaitUntil:
+    visible: ".*Sürücü ·.*"
+    timeout: 10000
+- tapOn:
+    text: ".*Sürücü ·.*"
+    index: 0
+- extendedWaitUntil:
+    visible: ".*Bir neçə zona seçmək olar.*"
+    timeout: 10000
+- takeScreenshot: 39-isci-zonalar

@@ -27,6 +27,8 @@ Server Rust-dadır (14.12.2026-dan; əvvəl Node.js idi): mənbə `backend/src/`
 1. `backend/build.sh` — daxili yoxlamaları işlədir və `backend/xanliqlar-server` faylını yığır (statik; heç nə quraşdırmaq lazım deyil).
 2. `rsync -a --exclude target --exclude src --exclude .env --exclude releases backend/ pos:/var/www/xanliqlar-app/` → `ssh pos pm2 restart xanliqlar-app`.
 
+3. Baza sxemi dəyişibsə (`backend/schema.sql`): yenidən başlatmadan əvvəl serverdə `cd /var/www/xanliqlar-app && set -a && . ./.env && set +a && ./xanliqlar-server --init`. Əmr təkrar işlədilə bilər: yalnız çatışmayan sütunları əlavə edir və telefon nömrələrini `+994…` şəklinə salır.
+
 Yalnız sayt (`backend/public/`) dəyişibsə 1-ci addım lazım deyil, amma `pm2 restart` lazımdır (fayl versiyası başlanğıcda hesablanır).
 Geri qayıtmaq: köhnə Node.js serveri `/var/backups/xanliqlar/node-server-pre-rust.tgz` arxivindədir (parollar və girişlər hər iki serverdə eynidir).
 - **Server və sayt** (brauzerdə açılan panel) dərhal yenilənir.
@@ -72,10 +74,18 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Təkrar işlənən hissələr `js/shell.js`-dədir: `hero` (əsas göstərici lövhəsi), `empty` (boş vəziyyət), `pickChip` + `choose` (süzgəc çipi və alt vərəqdə seçim), skeletlər (`SK`).
 - Alt menyu 56 px-dir və klaviatura açılanda gizlənir. Düymə mətni sığmayanda iki sətrə keçir, yan-yana düymələr dar ekranda alt-alta düzülür.
 
+## 1.2.0-da iş qaydaları
+- **Sürücünün zonaları:** İşçilər → sürücü → bir neçə zona seçilir (`staff.zone_ids`; `zone_id` birincisidir, köhnə tətbiqlər üçün qalır). Sürücü bu zonaların müştərilərini görür, sürücüsüz yaradılan sifariş zonaya görə ona düşür.
+- **Sifarişdə hüquqlar:** sürücü öz gözləyən sifarişində yalnız sayı və plan gününü dəyişir. Ləğv, bərpa, sürücü dəyişmə və silmə "Bütün sifarişlər" icazəsi ilədir.
+- **Çatdırılmış sifarişin ləğvi və ya silinməsi** çatdırmanı geri qaytarır: həmin sifarişə yazılmış ödəniş silinir (sürücünün kassası da azalır), müştərinin bidon sayı əvvəlki halına qayıdır (`orders.returned`). Silinən sifariş bərpa olunmur.
+- **Satışsız tapşırıq** (`orders.pickup`): Yeni sifariş → "Satışsız — yalnız boş bidon götürmə". Məhsul və məbləğ yoxdur; sürücü götürdüyü bidon sayını yazıb bağlayır.
+- **Telefon:** bir müştəridə bir neçə nömrə ola bilər (bir sütunda, vergüllə). Yazılan nömrə `+994XXXXXXXXX` şəklinə salınır; axtarış `050…`, `50…` və `+99450…` yazılışlarının hamısını tapır.
+- **Ünvan → Waze:** Waze keçidi olduğu kimi açılır. Keçid yoxdursa və ünvanda koordinat varsa (`40°23'17.4"N 49°48'12.3"E` və ya `40.38, 49.80`), Waze həmin nöqtəyə yol göstərir; yoxdursa ünvan mətni Waze-də axtarılır. "Xəritə keçidi" xanasına paylaşılan mətn bütöv yapışdırıla bilər — yalnız keçid saxlanır. Qısa Google keçidləri (`maps.app.goo.gl`) koordinatsızdır, ona görə Google Maps-də açılır.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
-- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–07: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt, bağlı tətbiqdə gələn zəng. Əvvəlcə: `adb shell dumpsys deviceidle whitelist +az.xanliqlar.app` və `adb shell appops set az.xanliqlar.app USE_FULL_SCREEN_INTENT allow` (sistem pəncərələri axını kəsməsin). 07 zamanı eyni hesabla başqa açıq sessiya (məs. brauzer) olmasın — zəngi o tutur.
+- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–08: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt, bağlı tətbiqdə gələn zəng, 1.2.0 yenilikləri (08 üçün sınaq bazasında bu günə gözləyən və çatdırılmış sifariş olmalıdır). Əvvəlcə: `adb shell dumpsys deviceidle whitelist +az.xanliqlar.app` və `adb shell appops set az.xanliqlar.app USE_FULL_SCREEN_INTENT allow` (sistem pəncərələri axını kəsməsin). 07 zamanı eyni hesabla başqa açıq sessiya (məs. brauzer) olmasın — zəngi o tutur.
 
 ## Müştəri köçürməsi
 `./xanliqlar-server --migrate-customers /var/www/xanliqlar/data/customers.json` — təkrar işlədilə bilər, yalnız yeni müştəriləri əlavə edir.

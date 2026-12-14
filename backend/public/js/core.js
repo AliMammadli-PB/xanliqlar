@@ -34,7 +34,27 @@ const uuid = () => {
   const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 };
-const mapUrl = c => c.address_url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.address || '')}`;
+// Telefon: bir neçə nömrə vergüllə saxlanır; göstəriləndə "+994 77 123 45 67"
+const phones = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
+const intl = p => { const d = String(p || '').replace(/\D/g, ''); return d.length === 9 ? '994' + d : d.length === 10 && d[0] === '0' ? '994' + d.slice(1) : d; };
+const ph = p => { const d = intl(p); return /^994\d{9}$/.test(d) ? `+994 ${d.slice(3, 5)} ${d.slice(5, 8)} ${d.slice(8, 10)} ${d.slice(10)}` : String(p || ''); };
+const phs = s => phones(s).map(ph).join(', ');
+// Ünvan → Waze. Waze keçidi olduğu kimi açılır; keçiddə və ya ünvanda koordinat varsa (40.38,49.80 · 40°23'17.4"N 49°48'12.3"E)
+// Waze həmin nöqtəyə yol göstərir; yoxdursa keçidin özü, o da yoxdursa ünvan mətni ilə Waze axtarışı.
+const coords = s => {
+  try { s = decodeURIComponent(String(s || '')); } catch { s = String(s || ''); }
+  let m = /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/.exec(s) || /(-?\d{1,2}\.\d{3,})\s*[,\s]\s*(-?\d{1,3}\.\d{3,})/.exec(s);
+  if (m) return [+m[1], +m[2]];
+  m = /(\d{1,2})°\s*(\d{1,2})['′’]\s*([\d.]+)["″”]?\s*N[\s,]*(\d{1,3})°\s*(\d{1,2})['′’]\s*([\d.]+)["″”]?\s*E/i.exec(s);
+  return m ? [+m[1] + m[2] / 60 + m[3] / 3600, +m[4] + m[5] / 60 + m[6] / 3600] : null;
+};
+const mapUrl = c => {
+  const u = c.address_url || '';
+  if (/waze\.com/i.test(u)) return u;
+  const ll = coords(u) || coords(c.address);
+  if (ll) return `https://waze.com/ul?ll=${ll[0].toFixed(6)},${ll[1].toFixed(6)}&navigate=yes`;
+  return u || `https://waze.com/ul?q=${encodeURIComponent(c.address || '')}&navigate=yes`;
+};
 const store = (k, v) => { try { localStorage[k] = JSON.stringify(v); } catch { /* yaddaş dolub — keşsiz davam */ } };
 const load = (k, d) => { try { return JSON.parse(localStorage[k]) ?? d; } catch { return d; } };
 
@@ -44,6 +64,16 @@ function toast(msg) {
 }
 // Toxunuş əks-səsi: APK-da sistem haptikası (icazə tələb etmir), brauzerdə vibrasiya. 0 — toxunuş, 1 — uğur, 2 — xəbərdarlıq
 const haptic = (kind = 0) => { try { window.XanApp?.haptic ? XanApp.haptic(kind) : navigator.vibrate?.(kind ? [12, 40, 18] : 8); } catch { /* dəstəklənmir */ } };
+// Şəkilli ikonlar (yaşıl-krem dəst). Adı olmayan yerdə xətt ikonu qalır.
+const ART = {
+  dash: 'overview', orders: 'orders', customers: 'customers', more: 'more', order: 'orders', newOrder: 'orders',
+  customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', debts: 'debt',
+  cash: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
+  talk: 'video', staff: 'staff', staffForm: 'staff', zones: 'zones', products: 'bottle', productForm: 'bottle', settings: 'settings',
+};
+const art = (name, fallback) => name
+  ? `<img class="art art-${name}" src="art/r105/${name}.webp" alt="" width="40" height="40" draggable="false">`
+  : ic(fallback, 'sm');
 // Tema: sistem / açıq / tünd (Ayarlar-dan dəyişir)
 const THEME = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
@@ -89,6 +119,15 @@ const choose = (title, opts, current) => new Promise(res => {
   const d = sheet(`<h2>${esc(title)}</h2><div class="menu">${opts.map((o, i) => `<button type="button" data-i="${i}" class="${String(o.id) === String(current ?? '\0') ? 'on' : ''}${o.danger ? ' danger' : ''}">${o.icon ? ic(o.icon) : ''}<span>${esc(o.name)}${o.sub ? `<small>${esc(o.sub)}</small>` : ''}</span>${ic('check', 'tick')}</button>`).join('')}</div>`, r => res(r));
   d.addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (b) d.shut(opts[b.dataset.i].id); });
 });
+// Müştəriyə zəng: hər nömrə üçün adi zəng və ya WhatsApp
+async function callMenu(phone) {
+  const list = phones(phone);
+  if (!list.length) return toast('Telefon nömrəsi yoxdur');
+  const v = await choose('Zəng', list.flatMap(p => { const d = intl(p), az = /^994\d{9}$/.test(d); return [
+    { id: 'tel:' + (az ? '+' + d : p), name: 'Adi zəng', sub: ph(p), icon: 'phone' },
+    ...(d.length >= 11 ? [{ id: 'https://wa.me/' + d, name: 'WhatsApp', sub: ph(p), icon: 'chat' }] : [])]; }));
+  if (v) Object.assign(document.createElement('a'), { href: v, target: v.startsWith('tel:') ? '' : '_blank', rel: 'noopener' }).click();
+}
 const askText = (title, value = '') => new Promise(res => {
   const d = sheet(`<h2>${esc(title)}</h2><form>${field('pin', 'Ad', inp('ask-text', value, 'required autocomplete="off"'))}<div class="row2" style="margin-top:14px"><button type="button" class="btn ghost" data-r="0">Ləğv et</button><button class="btn primary">Saxla</button></div></form>`, r => res(r || null));
   d.querySelector('form').onsubmit = e => { e.preventDefault(); d.shut(d.querySelector('input').value.trim()); };
@@ -101,6 +140,9 @@ const askText = (title, value = '') => new Promise(res => {
 const S = { token: '', uid: load('uid', ''), boot: null, tab: null, stack: [], outbox: [], done: {} };
 const U = () => S.boot.user, P = () => S.boot.user.perms;
 const zn = id => (S.boot.zones.find(z => z.id === +id) || {}).name || 'Zonasız';
+const zoneIds = x => x?.zone_ids?.length ? x.zone_ids : x?.zone_id ? [x.zone_id] : []; // sürücünün bir neçə zonası ola bilər
+const zns = x => zoneIds(x).map(zn).join(', ') || 'Zonasız';
+const myZones = () => U().role === 'driver' ? zoneIds(U()) : [];
 const ROLE = { super: 'Super admin', seller: 'Satıcı', driver: 'Sürücü' };
 const PERM_LABEL = { customers: 'Müştəriləri görmək', customers_edit: 'Müştəri yaratmaq / dəyişmək', orders: 'Bütün sifarişlər (yarat, təyin et)', deliver: 'Çatdırma (öz sifarişləri)', payments: 'Ödəniş almaq', calls: 'Zəng mərkəzi', debts: 'Borclar', reports: 'İcmal və hesabatlar', gps: 'Canlı xəritə' };
 const ROLE_DEFAULTS = { seller: ['customers', 'customers_edit', 'orders', 'payments', 'calls', 'debts', 'gps'], driver: ['customers', 'deliver', 'payments', 'debts', 'gps'] };

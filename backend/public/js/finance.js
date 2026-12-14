@@ -13,8 +13,8 @@ views.calls = async (_, current) => {
       ${!c ? empty('check', 'Siyahı bitdi', 'Zəng ediləcək passiv müştəri qalmayıb. Sabah siyahı yenilənəcək.') : `
       <h2 class="group">Zəng ediləcək</h2>
       <div class="card who-card"><div class="head"><div class="name">${esc(c.name)}</div><span class="badge wait">${d == null ? 'sifarişsiz' : d + ' gün passiv'}</span></div>
-        <div class="sub num">${esc(c.phone)} · ${esc(zn(c.zone_id))} · bidon ${c.canister_count} · borc <span class="${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</span></div>
-        <div class="row2"><a class="btn primary sm" href="tel:${esc(c.phone)}">${ic('phone', 'sm')}Zəng et</a><button class="btn ghost sm" data-act="skip">Keç</button></div></div>
+        <div class="sub num">${esc(phs(c.phone))} · ${esc(zn(c.zone_id))} · bidon ${c.canister_count} · borc <span class="${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</span></div>
+        <div class="row2"><button type="button" class="btn primary sm" data-act="call">${ic('phone', 'sm')}Zəng et</button><button class="btn ghost sm" data-act="skip">Keç</button></div></div>
       <div class="seg">${[[1, 'Danışıldı'], [0, 'Danışılmadı']].map(([k, l]) => `<button type="button" class="chip ${CL.talked === k ? 'on' : ''}" data-act="talked" data-arg="${k}" aria-pressed="${CL.talked === k}">${l}</button>`).join('')}</div>
       <h2 class="group">Nəticə</h2>
       <div class="chips wrap" style="margin:0 0 10px">${RESULTS.map(x => `<span class="chip ${CL.result === x ? 'on' : ''}" data-act="result" data-arg="${x}">${x}</span>`).join('')}</div>
@@ -23,7 +23,7 @@ views.calls = async (_, current) => {
     a: {
       skip: () => { CL.skip++; CL.talked = null; CL.result = ''; render(); },
       talked: v => { CL.talked = +v; render(); }, result: v => { CL.result = v; render(); },
-      order: () => go('newOrder', { customer: c }),
+      order: () => go('newOrder', { customer: c }), call: () => callMenu(c.phone),
       save: (_, el) => busy(el, async () => {
         if (CL.talked == null) return toast('Danışıldı / danışılmadı seçin');
         await send('POST', 'calls', { customer_id: c.id, talked: !!CL.talked, result: CL.result, note: val('cnote') });
@@ -42,7 +42,7 @@ views.debts = async (_, current) => {
   page({
     title: 'Borclar',
     body: `${hero('Ümumi borc', `${num(r.total)}<small>₼</small>`, { stats: [['Borclu müştəri', num(r.count)], ['Orta borc', m(r.count ? Math.round(r.total / r.count) : 0)]] })}
-      ${U().role === 'driver' && U().zone_id ? '' : `<div class="chips">${pickChip('dzone', zn(DV.zone), 'Bütün zonalar', DV.zone)}</div>`}
+      ${myZones().length ? '' : `<div class="chips">${pickChip('dzone', zn(DV.zone), 'Bütün zonalar', DV.zone)}</div>`}
       <div class="card list dense">${r.rows.map(c => { const d = daysAgo(c.last_order_at); return lrow(esc(initials(c.name)), c.name, `${zn(c.zone_id)}${d == null ? '' : ' · son sifariş ' + d + ' gün əvvəl'}`, `<span class="rt debt num">${m(c.debt)}</span>`, 'cust', c.id, 'bad'); }).join('') || empty('check', 'Borclu müştəri yoxdur', DV.zone ? 'Bu zonada bütün borclar bağlanıb.' : 'Bütün borclar bağlanıb.')}</div>`,
     a: { cust: id => go('customer', +id),
       dzone: async () => { const v = await choose('Zona', [{ id: '', name: 'Bütün zonalar' }, ...zonesActive()], DV.zone); if (v !== undefined) { DV.zone = v; render(); } } },
