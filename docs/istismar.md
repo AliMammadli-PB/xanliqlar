@@ -95,6 +95,13 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - **Sifarişdə yeni müştəri:** müştəri seçimi ekranında "Yeni müştəri" — saxlanandan sonra birbaşa sifarişə düşür.
 - **Sürücünün gördüyü müştərilər:** müştəri və borc siyahısında yalnız ona təyin olunmuş (ləğv olunmamış, son 30 gündən bu yana) sifarişlərin müştəriləri. Zonalar yalnız avtomatik təyinat üçündür.
 
+## Anbar (1.3.0)
+- **Anbardar** rolu (`warehouse`) yalnız Anbar bölməsini görür; boss və super admin də anbarı tam görür. İstənilən işçiyə "Anbar" icazəsi ayrıca verilə bilər.
+- **Mal qəbulu** qalığı artırır. **Satış tamamlananda** qalıq özü azalır; sifariş ləğv olunanda və ya silinəndə geri qayıdır. Qalıq hər məhsulun ilk qəbulundan sonrakı satışlara görə hesablanır, ona görə işə başlamazdan əvvəl anbardakı faktiki sayı "Mal qəbulu" kimi yazın.
+- **Sayım düzəlişi** (məhsula toxunub faktiki qalığı yazmaq) və səhv hərəkətin silinməsi — yalnız boss/super admin.
+- **Boş bidon qəbulu:** anbardar sürücünün təhvil verdiyi sayı yazır. Cədvəl hər sürücü üçün müştərilərdən götürdüyünü (çatdırmada yazılan "qaytarılan bidon"), anbara verdiyini və fərqi göstərir (bu gün / 7 gün / 30 gün).
+- Anbar yalnız onlayn işləyir (oflayn növbə yoxdur).
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

@@ -20,7 +20,7 @@ const ROUTES: &[(&str, Perm)] = &[
     ("GET /api/customers", Any(&["customers"])), ("GET /api/customers/:id", Any(&["customers"])), ("POST /api/customers", Any(&["customers_edit"])),
     ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth),
     ("GET /api/orders", OD), ("GET /api/orders/:id", OD), ("POST /api/orders", OD), ("PUT /api/orders/:id", OD), ("DELETE /api/orders/:id", Any(&["orders"])), ("POST /api/orders/:id/complete", OD),
-    ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("DELETE /api/expenses/:id", Admin),
+    ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin),
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
     ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
     ("GET /api/rtc/poll", Auth), ("POST /api/rtc/signal", Auth), ("GET /api/rtc/ice", Auth), ("GET /api/rtc/peers", Auth), ("GET /api/notifications", Auth),
@@ -166,13 +166,13 @@ fn staff_fields(b: &Value) -> R<Staff> {
         phone: Some(norm_phone(&text(at(b, "phone")))).filter(|x| !x.is_empty()), zone: zones.first().map(|z| z.to_string()),
         zones: format!("{{{}}}", zones.iter().map(|z| z.to_string()).collect::<Vec<_>>().join(",")), unit: opt_text(at(b, "wialon_unit_id")), active: at(b, "active") != &json!(false) };
     need(!f.name.is_empty() && !f.login.is_empty(), "Ad və login boş ola bilməz")?;
-    need(["boss", "super", "seller", "driver"].contains(&f.role.as_str()), "Rol səhvdir")?;
+    need(["boss", "super", "seller", "driver", "warehouse"].contains(&f.role.as_str()), "Rol səhvdir")?;
     Ok(f)
 }
-/// İşçi hüquqları: boss hər hesabı (super admin daxil) yaradır, dəyişir və silir; super admin yalnız satıcı və sürücünü.
+/// İşçi hüquqları: boss hər hesabı (super admin daxil) yaradır, dəyişir və silir; super admin yalnız satıcı, sürücü və anbardarı.
 /// Boss hesabı tək olur: API ilə yaradılmır və silinmir.
 fn staff_right(u: &Value, target_role: &str) -> bool {
-    match target_role { "seller" | "driver" => true, "super" => u["role"] == "boss", _ => false }
+    match target_role { "seller" | "driver" | "warehouse" => true, "super" => u["role"] == "boss", _ => false }
 }
 fn product_fields(b: &Value) -> R<Vec<P>> {
     let (name, price) = (trimmed(at(b, "name")), money(at(b, "price")));
@@ -512,6 +512,52 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             json!({})
         }
         "DELETE /api/expenses/:id" => { db.exec("DELETE FROM expenses WHERE id = $1::bigint", p![&c.id]).await?; json!({}) }
+
+        // Anbar. Qalıq = qəbul və düzəlişlərin cəmi − həmin məhsulun ilk qəbulundan sonra tamamlanmış satışlar
+        // (ayrıca sayğac saxlanmır: sifariş ləğv olunanda və ya silinəndə qalıq özü düzəlir).
+        "GET /api/stock" => {
+            let days = fmt(or(num_s(c.q("days")), 0.0).clamp(0.0, 365.0)); // boş bidon cədvəlinin dövrü; 0 = bu gün
+            let products = db.rows(
+                "SELECT p.id, p.name, EXISTS (SELECT 1 FROM stock_moves m WHERE m.product_id = p.id) AS tracked,
+                   (COALESCE((SELECT sum(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0)
+                    - COALESCE((SELECT sum(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.product_id = p.id AND o.status = 'completed'
+                                AND o.completed_at >= (SELECT min(m.created_at) FROM stock_moves m WHERE m.product_id = p.id)), 0))::int AS stock
+                 FROM products p WHERE p.active ORDER BY p.id", p![]).await?;
+            let drivers = db.rows(
+                "SELECT s.id, s.name,
+                   COALESCE((SELECT sum(o.returned) FROM orders o WHERE o.driver_id = s.id AND o.status = 'completed' AND o.completed_at::date >= current_date - $1::int), 0)::int AS collected,
+                   COALESCE((SELECT sum(m.qty) FROM stock_moves m WHERE m.kind = 'empties' AND m.driver_id = s.id AND m.created_at::date >= current_date - $1::int), 0)::int AS handed
+                 FROM staff s WHERE s.role = 'driver' AND s.active ORDER BY s.name", p![days]).await?;
+            let moves = db.rows(
+                "SELECT m.id, m.kind, m.qty, COALESCE(m.note, '') AS note, m.created_at, p.name AS product, d.name AS driver, s.name AS staff
+                 FROM stock_moves m LEFT JOIN products p ON p.id = m.product_id LEFT JOIN staff d ON d.id = m.driver_id LEFT JOIN staff s ON s.id = m.staff_id
+                 ORDER BY m.created_at DESC, m.id DESC LIMIT 60", p![]).await?;
+            let empties = db.row("SELECT COALESCE(sum(qty), 0)::int AS n FROM stock_moves WHERE kind = 'empties'", p![]).await?.map(|r| r["n"].clone()).unwrap_or(json!(0));
+            json!({ "products": products, "drivers": drivers, "moves": moves, "empties": empties })
+        }
+        // in — mal qəbulu (+); adjust — sayım düzəlişi (±, yalnız admin); empties — sürücünün təhvil verdiyi boş bidon
+        "POST /api/stock" => {
+            let (kind, qty, cu) = (text(at(b, "kind")), parse_int(at(b, "qty")).unwrap_or(0), at(b, "client_uuid"));
+            need(!truthy(cu) || is_uuid(cu), "client_uuid səhvdir")?;
+            need(qty != 0 && qty.abs() < 100000 && (qty > 0 || kind == "adjust"), "Say səhvdir")?;
+            let (product, driver) = match kind.as_str() {
+                "in" | "adjust" => {
+                    if kind == "adjust" && !is_admin(u) { return err(403, "Düzəlişi yalnız boss və super admin edir"); }
+                    need(db.row("SELECT 1 AS x FROM products WHERE id = $1::int", p![num(at(b, "product_id"))]).await?.is_some(), "Məhsul seçilməyib")?;
+                    (Some(fmt(num(at(b, "product_id")))), None)
+                }
+                "empties" => {
+                    need(is_uuid(at(b, "driver_id")), "Sürücü seçilməyib")?;
+                    (None, s(at(b, "driver_id")))
+                }
+                _ => return err(400, "Növ səhvdir"),
+            };
+            db.exec("INSERT INTO stock_moves (client_uuid, kind, product_id, driver_id, qty, note, staff_id)
+                     VALUES ($1::uuid,$2,$3::int,$4::uuid,$5::int,$6,$7::uuid) ON CONFLICT (client_uuid) DO NOTHING",
+                p![s(cu).filter(|_| truthy(cu)), kind, product, driver, qty, opt_text(at(b, "note")), uid]).await?;
+            json!({})
+        }
+        "DELETE /api/stock/:id" => { db.exec("DELETE FROM stock_moves WHERE id = $1::bigint", p![&c.id]).await?; json!({}) }
 
         // Zəng mərkəzi
         "GET /api/calls/next" => {
@@ -870,6 +916,7 @@ mod tests {
         assert_eq!(first_url(" Bakı, Nizami 5 "), "Bakı, Nizami 5");
         let (boss, sup) = (json!({ "role": "boss" }), json!({ "role": "super" }));
         assert!(staff_right(&boss, "super") && staff_right(&boss, "driver") && !staff_right(&boss, "boss"));
+        assert!(staff_right(&sup, "warehouse") && can(&json!({ "role": "warehouse", "permissions": {} }), "stock") && !can(&json!({ "role": "warehouse", "permissions": {} }), "customers"));
         assert!(staff_right(&sup, "seller") && !staff_right(&sup, "super") && !staff_right(&sup, "boss"));
     }
 }

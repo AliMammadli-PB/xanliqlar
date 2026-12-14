@@ -1,0 +1,36 @@
+# Anbar: anbardar hesabı ilə giriş → yalnız Anbar; mal qəbulu və boş bidon qəbulu. İşlətmək: -e LOGIN=<anbardar> -e PW=...
+appId: az.xanliqlar.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Daxil ol"
+    timeout: 30000
+- tapOn: "Login"
+- inputText: ${LOGIN}
+- tapOn: "Parol"
+- inputText: ${PW}
+- hideKeyboard
+- tapOn: "Daxil ol"
+- extendedWaitUntil:
+    visible: ".*Anbarda satışa hazır.*"
+    timeout: 20000
+- assertNotVisible: "Müştərilər"
+- assertNotVisible: "Sifarişlər"
+- tapOn: ".*Mal qəbulu"
+- extendedWaitUntil:
+    visible: ".*Anbara daxil olan mal.*"
+    timeout: 5000
+- tapOn: ".*Say \\(ədəd\\).*"
+- inputText: "50"
+- hideKeyboard
+- takeScreenshot: 61-mal-qebulu
+- tapOn: ".*Yadda saxla.*"
+- extendedWaitUntil:
+    visible: ".*Anbarda satışa hazır.*"
+    timeout: 10000
+- takeScreenshot: 60-anbar
+- scrollUntilVisible:
+    element: ".*Mal qəbulu — .*"
+    direction: DOWN
+- takeScreenshot: 62-anbar-asagi

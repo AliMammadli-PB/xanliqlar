@@ -7,8 +7,9 @@ views.more = () => {
   if (p.gps) items.push(['gps', 'map', 'Canlı xəritə', 'Maşınların yeri (Wialon)']);
   items.push(['talk', 'video', 'Daxili zəng', 'İşçilərlə səsli və görüntülü zəng']);
   items.push(['cash', 'wallet', 'Kassa', 'Cibdə olan pul, xərclər']);
+  if (p.stock) items.push(['stock', 'box', 'Anbar', 'Mal qəbulu, qalıq, boş bidonlar']);
   if (p.reports) items.push(['reports', 'chart', 'Hesabatlar', 'Satış, sürücü və zona üzrə']);
-  if (p.admin) items.push(['staff', 'shield', 'İşçilər', 'Sürücü və satıcı hesabları, icazələr'], ['zones', 'pin', 'Zonalar', 'Rayonlar və ərazilər'], ['products', 'drop', 'Məhsullar', 'Məhsul və qiymətlər']);
+  if (p.admin) items.push(['staff', 'shield', 'İşçilər', 'Sürücü, satıcı və anbardar hesabları'], ['zones', 'pin', 'Zonalar', 'Rayonlar və ərazilər'], ['products', 'drop', 'Məhsullar', 'Məhsul və qiymətlər']);
   items.push(['sync', 'rotate', 'Sinxronizasiya', SYNC_TEXT[syncState()][0] + (S.outbox.length ? ` · ${S.outbox.length} əməliyyat` : ' · oflayn nüsxə və növbə')]);
   items.push(['settings', 'gear', 'Ayarlar', 'Parametrlər və tətbiq yeniləməsi']);
   page({
@@ -26,7 +27,7 @@ views.staff = async (_, current) => {
   if (!current()) return;
   page({
     title: 'İşçilər',
-    body: `<div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'seller' ? 'user' : 'shield', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${zoneIds(s).length ? ' · ' + zns(s) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', staffRight(s) || s.id === U().id ? 'edit' : '', s.id)).join('')}</div>
+    body: `<div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'seller' ? 'user' : s.role === 'warehouse' ? 'box' : 'shield', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${zoneIds(s).length ? ' · ' + zns(s) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', staffRight(s) || s.id === U().id ? 'edit' : '', s.id)).join('')}</div>
       ${U().role === 'boss' ? '' : '<p class="hint">Super admin və boss hesablarını yalnız boss dəyişə və silə bilər.</p>'}`,
     fab: `<button class="topact" data-act="add">${ic('plus', 'sm')}Yeni</button>`,
     a: { add: () => go('staffForm', { role: 'seller', permissions: {}, active: true }), edit: id => go('staffForm', { ...rows.find(s => s.id === id) }) },
@@ -44,7 +45,7 @@ views.staffForm = s => {
       ${field('lock', s.id ? 'Yeni parol (dəyişmək üçün)' : 'Parol (ən azı 6 simvol)', inp('spass', s.password, 'type="text" autocomplete="off"'))}
       ${field('phone', 'Telefon', inp('sphone', s.phone, 'type="tel"'))}
       <h2 class="group">Rol</h2>
-      ${s.role === 'boss' ? '<p class="hint">Boss — əsas hesab. Rolu dəyişmir.</p>' : s.id === U().id ? '' : `<div class="seg">${[['driver', 'Sürücü'], ['seller', 'Satıcı'], ...(U().role === 'boss' ? [['super', 'Super admin']] : [])].map(([k, l]) => `<button type="button" class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}" aria-pressed="${s.role === k}">${l}</button>`).join('')}</div>`}
+      ${s.role === 'boss' ? '<p class="hint">Boss — əsas hesab. Rolu dəyişmir.</p>' : s.id === U().id ? '' : `<div class="seg">${[['driver', 'Sürücü'], ['seller', 'Satıcı'], ['warehouse', 'Anbardar'], ...(U().role === 'boss' ? [['super', 'Super admin']] : [])].map(([k, l]) => `<button type="button" class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}" aria-pressed="${s.role === k}">${l}</button>`).join('')}</div>`}
       <h2 class="group">Zonalar</h2>
       <div class="chips wrap" style="margin:0 0 4px">${zonesActive().map(z => `<span class="chip ${s.zones.includes(z.id) ? 'on' : ''}" data-act="szone" data-arg="${z.id}" role="button" aria-pressed="${s.zones.includes(z.id)}">${esc(z.name)}</span>`).join('')}</div>
       <p class="hint" style="margin-top:0">Bir neçə zona seçmək olar. Bu zonaların yeni sifarişləri avtomatik ona təyin olunur; sürücü yalnız ona təyin olunmuş sifarişlərin müştərilərini görür.</p>

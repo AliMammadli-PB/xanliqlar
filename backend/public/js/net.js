@@ -258,7 +258,7 @@ function useAccount(user) { // hesab dəyişəndə həmin hesabın öz növbəsi
 
 // ── real vaxt ───────────────────────────────────────────────────────────────
 // Server hər dəyişiklikdən sonra uzun sorğu kanalına (rtc/poll) "data" hadisəsi göndərir → açıq siyahı dərhal yenilənir.
-const LIVE = new Set(['dash', 'orders', 'customers', 'customer', 'debts', 'cash', 'reports', 'staff', 'zones', 'products', 'more', 'sync']);
+const LIVE = new Set(['dash', 'orders', 'customers', 'customer', 'debts', 'cash', 'reports', 'staff', 'zones', 'products', 'more', 'sync', 'stock']);
 function liveRefresh() {
   if (!S.token || !S.boot || document.hidden || !LIVE.has(currentView().name)) return;
   if (document.querySelector('dialog[open]') || document.activeElement?.matches('input, select, textarea')) return; // yazını pozma

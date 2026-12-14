@@ -82,6 +82,7 @@ function tabs() {
   if (p.customers) t.push(['customers', 'Müştərilər', 'users']);
   if (p.calls && !p.reports) t.push(['calls', 'Zəng', 'phone']);
   if (p.deliver && !p.orders) t.push(['cash', 'Kassa', 'wallet']);
+  if (p.stock && !p.reports) t.push(['stock', 'Anbar', 'box']);
   return [...t.slice(0, 4), ['more', 'Daha çox', 'menu']];
 }
 // Menyu DOM-u səhifə dəyişəndə yerində qalır: rəng nişanı əvvəlki düymədən yenisinə keçir.
@@ -223,7 +224,7 @@ const SK = {
   list: '<i class="s"></i><i class="g"></i>' + SK_ROW.repeat(8),
   detail: '<div class="p"><i></i><div><i></i><i></i></div></div><div class="t2"><i></i><i></i></div><div class="t2"><i></i><i></i></div>' + SK_ROW.repeat(4),
 };
-const SK_OF = { dash: 'dash', reports: 'dash', cash: 'dash', debts: 'dash', customer: 'detail', order: 'detail', noticeOrder: 'detail', unit: 'detail', settings: 'detail' };
+const SK_OF = { stock: 'dash', dash: 'dash', reports: 'dash', cash: 'dash', debts: 'dash', customer: 'detail', order: 'detail', noticeOrder: 'detail', unit: 'detail', settings: 'detail' };
 const loading = (title, flush = false) => page({ title, pending: true, flush, body: flush ? '' : `<div class="sk" role="status" aria-label="Yüklənir">${SK[SK_OF[currentView().name] || 'list']}</div>` });
 // Boş vəziyyət: ikon, nə olduğu, nə etmək olar
 const empty = (icon, title, text = '', action = '') => `<div class="empty"><span class="ei">${ic(icon)}</span><b>${title}</b>${text ? `<p>${text}</p>` : ''}${action}</div>`;

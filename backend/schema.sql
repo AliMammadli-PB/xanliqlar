@@ -179,3 +179,19 @@ CREATE TABLE IF NOT EXISTS customer_prices (
   price       numeric(10,2) NOT NULL CHECK (price >= 0),
   PRIMARY KEY (customer_id, product_id)
 );
+
+-- v1.3.0: anbar hərəkətləri və "warehouse" (anbardar) rolu. kind: in — mal qəbulu, adjust — sayım düzəlişi, empties — sürücünün təhvil verdiyi boş bidon
+CREATE TABLE IF NOT EXISTS stock_moves (
+  id          bigserial PRIMARY KEY,
+  client_uuid uuid UNIQUE,
+  kind        text NOT NULL CHECK (kind IN ('in','adjust','empties')),
+  product_id  integer REFERENCES products(id),
+  driver_id   uuid REFERENCES staff(id),
+  qty         integer NOT NULL CHECK (qty <> 0),
+  note        text,
+  staff_id    uuid REFERENCES staff(id),
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS stock_moves_product ON stock_moves (product_id);
+ALTER TABLE staff DROP CONSTRAINT IF EXISTS staff_role_check;
+ALTER TABLE staff ADD CONSTRAINT staff_role_check CHECK (role IN ('boss','super','seller','driver','warehouse'));
