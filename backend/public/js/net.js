@@ -85,7 +85,7 @@ function localGet(path) {
   const snap = kv.get('snap');
   if (!snap || !S.boot) return null;
   const [p, query] = path.split('?'), qs = new URLSearchParams(query || ''), seg = p.split('/');
-  const scope = myZones().length ? myZones() : +qs.get('zone') ? [+qs.get('zone')] : null;
+  const scope = +qs.get('zone') ? [+qs.get('zone')] : null; // sürücünün nüsxəsində onsuz da yalnız öz müştəriləri var
   if (p === 'customers') {
     const s = lower(qs.get('q')).trim(), sd = /^[\d\s+()-]{3,}$/.test(s) ? intl(s).replace(/^994(?=\d{7})/, '') : s, filter = qs.get('filter') || '', limit = Date.now() - snap.inactive_days * 864e5;
     const inactive = c => !c.last_order_at || new Date(c.last_order_at) < limit;
@@ -169,7 +169,7 @@ function applyLocal(op) {
     op.label = 'Yeni sifariş · ' + (c?.name || 'müştəri #' + b.customer_id);
     if (!c) return;
     op.tmp = String(tempId());
-    const items = b.items.map(i => { const p = S.boot.products.find(x => x.id === i.product_id); return { product_id: p.id, name: p.name, qty: i.qty, unit_price: +p.price, is_canister: p.is_canister }; });
+    const items = b.items.map(i => { const p = S.boot.products.find(x => x.id === i.product_id); return { product_id: p.id, name: p.name, qty: i.qty, unit_price: +(i.unit_price ?? c.prices?.[p.id] ?? p.price), is_canister: p.is_canister }; });
     const driverId = b.driver_id || (U().role === 'driver' ? U().id : null);
     snap.orders.push({ id: +op.tmp, customer_id: c.id, driver_id: driverId, zone_id: b.zone_id ? +b.zone_id : c.zone_id, plan_date: b.plan_date, status: 'pending',
       total_amount: round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0)), note: b.note || null, completed_at: null, customer_name: c.name, phone: c.phone,

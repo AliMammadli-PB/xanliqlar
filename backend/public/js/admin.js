@@ -47,7 +47,7 @@ views.staffForm = s => {
       ${s.role === 'boss' ? '<p class="hint">Boss — əsas hesab. Rolu dəyişmir.</p>' : s.id === U().id ? '' : `<div class="seg">${[['driver', 'Sürücü'], ['seller', 'Satıcı'], ...(U().role === 'boss' ? [['super', 'Super admin']] : [])].map(([k, l]) => `<button type="button" class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}" aria-pressed="${s.role === k}">${l}</button>`).join('')}</div>`}
       <h2 class="group">Zonalar</h2>
       <div class="chips wrap" style="margin:0 0 4px">${zonesActive().map(z => `<span class="chip ${s.zones.includes(z.id) ? 'on' : ''}" data-act="szone" data-arg="${z.id}" role="button" aria-pressed="${s.zones.includes(z.id)}">${esc(z.name)}</span>`).join('')}</div>
-      <p class="hint" style="margin-top:0">Bir neçə zona seçmək olar. Sürücü bu zonaların müştərilərini görür, yeni sifariş avtomatik ona təyin olunur.</p>
+      <p class="hint" style="margin-top:0">Bir neçə zona seçmək olar. Bu zonaların yeni sifarişləri avtomatik ona təyin olunur; sürücü yalnız ona təyin olunmuş sifarişlərin müştərilərini görür.</p>
       ${field('map', 'Wialon maşın adı və ya ID', inp('swialon', s.wialon_unit_id, 'placeholder="Canlı xəritə üçün"'))}
       ${s.role === 'super' || s.role === 'boss' ? `<p class="hint">${ROLE[s.role]} bütün icazələrə malikdir.</p>` : `<h2 class="group">İcazələr</h2><div class="card" style="padding:2px 14px">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
       <div class="card" style="padding:2px 14px;margin-top:10px"><label class="check"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label></div>

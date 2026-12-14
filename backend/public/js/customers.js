@@ -121,6 +121,7 @@ views.custForm = c => {
         if (!body.name) return toast('Ad boş ola bilməz');
         if (c) body.base_updated_at = c.updated_at; // oflayn dəyişiklik köhnə nüsxə üzərindədirsə server toqquşmanı görür
         const r = await send(c ? 'PUT' : 'POST', c ? 'customers/' + c.id : 'customers', body, true);
+        if (!c) views.custForm.last = { ...body, id: r.id ?? kv.get('snap')?.customers.findLast(x => x.local && x.name === body.name)?.id, zone_id: r.zone_id ?? (+body.zone_id || null), debt: +body.opening_debt || 0 }; // sifariş ekranı yeni müştərini buradan götürür
         if (!r.queued) toast('Saxlanıldı'); back();
       }),
       del: async () => { if (await ask('Müştəri silinsin?', 'Bu əməliyyat geri qaytarılmır.', 'Sil', true)) { await send('DELETE', 'customers/' + c.id); history.go(-2); S.stack.pop(); } },

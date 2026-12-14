@@ -128,8 +128,8 @@ async function callMenu(phone) {
     ...(d.length >= 11 ? [{ id: 'https://wa.me/' + d, name: 'WhatsApp', sub: ph(p), icon: 'chat' }] : [])]; }));
   if (v) Object.assign(document.createElement('a'), { href: v, target: v.startsWith('tel:') ? '' : '_blank', rel: 'noopener' }).click();
 }
-const askText = (title, value = '') => new Promise(res => {
-  const d = sheet(`<h2>${esc(title)}</h2><form>${field('pin', 'Ad', inp('ask-text', value, 'required autocomplete="off"'))}<div class="row2" style="margin-top:14px"><button type="button" class="btn ghost" data-r="0">Ləğv et</button><button class="btn primary">Saxla</button></div></form>`, r => res(r || null));
+const askText = (title, value = '', label = 'Ad', attrs = '') => new Promise(res => {
+  const d = sheet(`<h2>${esc(title)}</h2><form>${field('pin', label, inp('ask-text', value, 'required autocomplete="off" ' + attrs))}<div class="row2" style="margin-top:14px"><button type="button" class="btn ghost" data-r="0">Ləğv et</button><button class="btn primary">Saxla</button></div></form>`, r => res(r || null));
   d.querySelector('form').onsubmit = e => { e.preventDefault(); d.shut(d.querySelector('input').value.trim()); };
   d.addEventListener('click', e => { if (e.target.closest('[data-r]')) d.shut(); });
   d.querySelector('input').select();
@@ -142,6 +142,10 @@ const U = () => S.boot.user, P = () => S.boot.user.perms;
 const zn = id => (S.boot.zones.find(z => z.id === +id) || {}).name || 'Zonasız';
 const zoneIds = x => x?.zone_ids?.length ? x.zone_ids : x?.zone_id ? [x.zone_id] : []; // sürücünün bir neçə zonası ola bilər
 const zns = x => zoneIds(x).map(zn).join(', ') || 'Zonasız';
+// Qiymət: bu sifarişdə yazılan → müştərinin xüsusi qiyməti → məhsulun qiyməti
+const priceOf = (p, c, over) => +(over?.[p.id] ?? c?.prices?.[p.id] ?? p.price);
+const askPrice = async (p, cur) => { const r = await askText(`${p.name} — qiymət`, cur, 'Qiymət (₼)', 'inputmode="decimal"'); if (r === undefined) return; const n = parseFloat(String(r).replace(',', '.')); if (n >= 0) return n; toast('Qiymət səhvdir'); };
+const priceBtn = id => P().admin ? `<button type="button" class="tag" data-act="price" data-arg="${id}" style="border:0;font:inherit;margin-right:8px">qiymət</button>` : '';
 const myZones = () => U().role === 'driver' ? zoneIds(U()) : [];
 const ROLE = { boss: 'Boss', super: 'Super admin', seller: 'Satıcı', driver: 'Sürücü' };
 // İşçi hesabları: boss hamını (super admin daxil) idarə edir və silir; super admin yalnız satıcı və sürücünü

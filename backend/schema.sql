@@ -171,3 +171,11 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup boolean NOT NULL DEFAULT fals
 ALTER TABLE staff ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false;
 ALTER TABLE staff DROP CONSTRAINT IF EXISTS staff_role_check;
 ALTER TABLE staff ADD CONSTRAINT staff_role_check CHECK (role IN ('boss','super','seller','driver'));
+
+-- v1.3.0: müştəriyə xüsusi qiymət (sifarişdə admin qiyməti dəyişəndə yazılır); xərc kateqoriyaları settings.expense_cats-dadır
+CREATE TABLE IF NOT EXISTS customer_prices (
+  customer_id bigint NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  product_id  integer NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  price       numeric(10,2) NOT NULL CHECK (price >= 0),
+  PRIMARY KEY (customer_id, product_id)
+);

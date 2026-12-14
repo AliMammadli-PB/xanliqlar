@@ -63,26 +63,43 @@ views.cash = async (_, current) => {
       <div class="sec"><h2>Hərəkətlər</h2></div>
       <div class="card list">${r.moves.map(x => x.kind === 'in'
         ? lrow(ic('coin', 'sm'), `${x.title} — ödəniş`, `${x.sub === 'cash' ? 'Nağd' : 'Köçürmə'} · ${tlabel(x.at)}`, `<span class="rt num pos">+${m(x.amount)}</span>`, '', '', 'on')
-        : lrow(ic('wallet', 'sm'), x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, `${x.sub ? x.sub + ' · ' : ''}${tlabel(x.at)}`, `<span class="rt num">−${m(x.amount)}</span>`)).join('') || empty('wallet', 'Kassa hərəkəti yoxdur', 'Alınan ödənişlər və xərclər burada sıralanacaq.')}</div>`,
-    a: { expense: () => go('expense', {}), hand: () => go('expense', { hand: true, balance: r.balance }),
+        : lrow(ic('wallet', 'sm'), x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, `${x.sub ? x.sub + ' · ' : ''}${tlabel(x.at)}`, `<span class="rt num">−${m(x.amount)}</span>`, P().admin && x.id ? 'edit' : '', x.id)).join('') || empty('wallet', 'Kassa hərəkəti yoxdur', 'Alınan ödənişlər və xərclər burada sıralanacaq.')}</div>`,
+    a: { edit: id => go('expense', { edit: r.moves.find(x => x.kind === 'out' && String(x.id) === id) }), expense: () => go('expense', {}), hand: () => go('expense', { hand: true, balance: r.balance }),
       kstaff: async () => { const v = await choose('Kassa', [{ id: '', name: 'Mənim kassam' }, ...S.boot.drivers], KV.staff); if (v !== undefined) { KV.staff = v; render(); } } },
   });
 };
 const EXP_CATS = ['Yanacaq', 'Təmir', 'Yemək', 'Cərimə', 'Daşınma', 'Digər'];
+// Kateqoriyaları boss və super admin dəyişir (settings.expense_cats); siyahı boşdursa ilkin dəst
+const expCats = () => S.boot.settings.expense_cats?.length ? S.boot.settings.expense_cats : EXP_CATS;
 views.expense = X => {
-  X.cat = X.cat ?? (X.hand ? 'təhvil' : EXP_CATS[0]); X.uuid = X.uuid ?? uuid();
+  const E = X.edit, cats = expCats();
+  X.cat = X.cat ?? (E ? E.title : X.hand ? 'təhvil' : cats[0]); X.uuid = X.uuid ?? uuid();
+  const hand = X.cat === 'təhvil', admin = P().admin && !hand;
+  const redraw = () => { const a = $('#eamount').value, n = $('#enote').value; render(); $('#eamount').value = a; $('#enote').value = n; };
+  const setCats = async list => { await send('PUT', 'settings', { expense_cats: list }); S.boot = await get('bootstrap', true); };
   page({
-    title: X.hand ? 'Şirkətə təhvil ver' : 'Xərc əlavə et',
+    title: E ? (hand ? 'Təhvili düzəlt' : 'Xərci düzəlt') : hand ? 'Şirkətə təhvil ver' : 'Xərc əlavə et',
     body: `<h2 class="group">Kassa əməliyyatı</h2>
-      ${X.hand ? '' : `<div class="chips wrap" style="margin:0 0 12px">${EXP_CATS.map(c => `<span class="chip ${X.cat === c ? 'on' : ''}" data-act="cat" data-arg="${c}">${c}</span>`).join('')}</div>`}
-      ${field('coin', 'Məbləğ (₼)', inp('eamount', X.hand && X.balance > 0 ? X.balance : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
-      ${field('note', 'Qeyd', inp('enote', '', 'placeholder="İstəyə görə"'))}`,
+      ${hand ? '' : `<div class="chips wrap" style="margin:0 0 12px">${[...new Set([...cats, X.cat])].map(c => `<span class="chip ${X.cat === c ? 'on' : ''}" data-act="cat" data-arg="${esc(c)}">${esc(c)}</span>`).join('')}</div>`}
+      ${admin ? `<div class="row2" style="margin:-4px 0 12px"><button class="btn ghost sm" data-act="addcat">${ic('plus', 'sm')}Yeni kateqoriya</button><button class="btn ghost sm" data-act="delcat">«${esc(X.cat)}» sil</button></div>` : ''}
+      ${field('coin', 'Məbləğ (₼)', inp('eamount', E ? E.amount : X.hand && X.balance > 0 ? X.balance : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+      ${field('note', 'Qeyd', inp('enote', E ? E.sub : '', 'placeholder="İstəyə görə"'))}
+      ${E ? `<button class="btn danger" style="margin-top:10px" data-act="del">${hand ? 'Təhvili sil' : 'Xərci sil'}</button>` : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
     a: {
-      cat: v => { const a = $('#eamount').value, n = $('#enote').value; X.cat = v; render(); $('#eamount').value = a; $('#enote').value = n; },
+      cat: v => { X.cat = v; redraw(); },
+      addcat: async () => { const n = await askText('Yeni kateqoriya'); if (!n) return; if (!cats.includes(n)) await setCats([...cats, n]); X.cat = n; redraw(); },
+      delcat: async () => {
+        if (!cats.includes(X.cat)) return toast('Bu kateqoriya artıq siyahıda yoxdur');
+        if (cats.length < 2) return toast('Ən azı bir kateqoriya qalmalıdır');
+        if (!await ask(`«${X.cat}» siyahıdan silinsin?`, 'Əvvəl yazılmış xərclər dəyişmir.', 'Sil', true)) return;
+        await setCats(cats.filter(c => c !== X.cat)); X.cat = E ? E.title : expCats()[0]; redraw();
+      },
+      del: async () => { if (await ask(hand ? 'Təhvil silinsin?' : 'Xərc silinsin?', `${m(E.amount)} işçinin kassasına qayıdır.`, 'Sil', true)) { await send('DELETE', 'expenses/' + E.id); toast('Silindi'); back(); } },
       save: (_, el) => busy(el, async () => {
         const amount = parseFloat(val('eamount'));
         if (!(amount > 0)) return toast('Məbləğ daxil edin');
+        if (E) { await send('PUT', 'expenses/' + E.id, { category: X.cat, amount, note: val('enote') }); toast('Saxlanıldı'); return back(); }
         const r = await send('POST', 'expenses', { client_uuid: X.uuid, category: X.cat, amount, note: val('enote') }, true);
         haptic(1); if (!r.queued) toast('Yazıldı'); back();
       }),

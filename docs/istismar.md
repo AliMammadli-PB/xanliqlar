@@ -88,6 +88,13 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - **Satıcı və sürücü** işçi hesablarına toxuna bilmir. Heç kim öz hesabını silə bilmir.
 - **Silmə:** hesab siyahılardan çıxır, girişləri bağlanır və bərpa olunmur; sətir bazada qalır (`staff.deleted`), çünki sifariş, ödəniş və zəng tarixçəsi ona bağlıdır. Sürücünün gözləyən sifarişləri sürücüsüz qalır. Login boşalır və yenidən istifadə oluna bilər.
 
+## 1.3.0-da iş qaydaları
+- **Xüsusi qiymət:** sifarişdə "qiymət" düyməsi yalnız boss və super admində var. Yazılan qiymət həmin müştəri üçün yadda qalır (`customer_prices`) və növbəti sifarişlərində avtomatik çıxır; standart qiymətə qaytaranda xüsusi qiymət silinir. Köhnə sifarişlər dəyişmir.
+- **Xərc kateqoriyaları:** Xərc əlavə et ekranında boss/super admin "Yeni kateqoriya" və "sil" ilə siyahını dəyişir (`settings.expense_cats`).
+- **Xərcin düzəlişi:** Kassa hesabatında (işçinin kassası seçilməklə) xərcə və ya təhvilə toxunub məbləği, kateqoriyanı dəyişmək və ya silmək — yalnız boss/super admin.
+- **Sifarişdə yeni müştəri:** müştəri seçimi ekranında "Yeni müştəri" — saxlanandan sonra birbaşa sifarişə düşür.
+- **Sürücünün gördüyü müştərilər:** müştəri və borc siyahısında yalnız ona təyin olunmuş (ləğv olunmamış, son 30 gündən bu yana) sifarişlərin müştəriləri. Zonalar yalnız avtomatik təyinat üçündür.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
