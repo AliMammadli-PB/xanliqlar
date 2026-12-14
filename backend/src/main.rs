@@ -68,9 +68,11 @@ pub fn hash_pass(pw: &str, salt: &str) -> String {
 pub fn new_pass(pw: &str) -> (String, String) { let salt = hex::encode(random_bytes::<16>()); let hash = hash_pass(pw, &salt); (salt, hash) }
 
 pub const PERMS: [&str; 9] = ["customers", "customers_edit", "orders", "deliver", "payments", "calls", "debts", "reports", "gps"];
+/// Boss və super admin: idarəetmə bölmələri. Fərq yalnız işçi hesablarındadır (bax: routes, "işçi hüquqları").
+pub fn is_admin(u: &Value) -> bool { matches!(u["role"].as_str(), Some("super" | "boss")) }
 pub fn can(u: &Value, p: &str) -> bool {
     let role = u["role"].as_str().unwrap_or("");
-    if role == "super" { return true; }
+    if role == "super" || role == "boss" { return true; }
     if !PERMS.contains(&p) { return false; }
     match u["permissions"].get(p) {
         Some(v) => truthy(v),
@@ -183,13 +185,13 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
 
     let out = if path == "/api/app/release" && method == "PUT" {
         if c.u.is_null() { return err(401, "Giriş tələb olunur"); }
-        if c.u["role"] != "super" { return err(403, "İcazə yoxdur"); }
+        if !is_admin(&c.u) { return err(403, "İcazə yoxdur"); }
         upload_release(app, &c.qs, req).await?
     } else {
         let Some((name, perm, id)) = routes::find(&method, &path) else { return err(404, "Tapılmadı"); };
         if perm != routes::Perm::Open {
             if c.u.is_null() { return err(401, "Giriş tələb olunur"); }
-            let ok = match perm { routes::Perm::Admin => c.u["role"] == "super", routes::Perm::Any(ps) => ps.iter().any(|p| can(&c.u, p)), _ => true };
+            let ok = match perm { routes::Perm::Admin => is_admin(&c.u), routes::Perm::Any(ps) => ps.iter().any(|p| can(&c.u, p)), _ => true };
             if !ok { return err(403, "İcazə yoxdur"); }
         }
         c.id = id;

@@ -143,6 +143,8 @@ const zn = id => (S.boot.zones.find(z => z.id === +id) || {}).name || 'Zonasız'
 const zoneIds = x => x?.zone_ids?.length ? x.zone_ids : x?.zone_id ? [x.zone_id] : []; // sürücünün bir neçə zonası ola bilər
 const zns = x => zoneIds(x).map(zn).join(', ') || 'Zonasız';
 const myZones = () => U().role === 'driver' ? zoneIds(U()) : [];
-const ROLE = { super: 'Super admin', seller: 'Satıcı', driver: 'Sürücü' };
+const ROLE = { boss: 'Boss', super: 'Super admin', seller: 'Satıcı', driver: 'Sürücü' };
+// İşçi hesabları: boss hamını (super admin daxil) idarə edir və silir; super admin yalnız satıcı və sürücünü
+const staffRight = s => ['seller', 'driver'].includes(s.role) || (U().role === 'boss' && s.role === 'super');
 const PERM_LABEL = { customers: 'Müştəriləri görmək', customers_edit: 'Müştəri yaratmaq / dəyişmək', orders: 'Bütün sifarişlər (yarat, təyin et)', deliver: 'Çatdırma (öz sifarişləri)', payments: 'Ödəniş almaq', calls: 'Zəng mərkəzi', debts: 'Borclar', reports: 'İcmal və hesabatlar', gps: 'Canlı xəritə' };
 const ROLE_DEFAULTS = { seller: ['customers', 'customers_edit', 'orders', 'payments', 'calls', 'debts', 'gps'], driver: ['customers', 'deliver', 'payments', 'debts', 'gps'] };

@@ -57,7 +57,7 @@ views.cash = async (_, current) => {
   if (!current()) return;
   page({
     title: 'Kassa hesabatı',
-    body: `${U().role === 'super' ? `<div class="chips" style="margin-top:2px">${pickChip('kstaff', (S.boot.drivers.find(d => String(d.id) === String(KV.staff)) || {}).name, 'Mənim kassam', KV.staff)}</div>` : ''}
+    body: `${P().admin ? `<div class="chips" style="margin-top:2px">${pickChip('kstaff', (S.boot.drivers.find(d => String(d.id) === String(KV.staff)) || {}).name, 'Mənim kassam', KV.staff)}</div>` : ''}
       ${hero('Cibdə olan pul', `${num(r.balance)}<small>₼</small>`, { stats: [['Bu gün yığılan', '+' + m(r.collected_today), 'pos'], ['Bu gün xərc', '−' + m(r.spent_today)]] })}
       ${KV.staff ? '' : `<div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="expense">${ic('plus', 'sm')}Xərc əlavə et</button><button class="btn ghost sm" data-act="hand">${ic('wallet', 'sm')}Təhvil ver</button></div>`}
       <div class="sec"><h2>Hərəkətlər</h2></div>

@@ -82,10 +82,16 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - **Telefon:** bir müştəridə bir neçə nömrə ola bilər (bir sütunda, vergüllə). Yazılan nömrə `+994XXXXXXXXX` şəklinə salınır; axtarış `050…`, `50…` və `+99450…` yazılışlarının hamısını tapır.
 - **Ünvan → Waze:** Waze keçidi olduğu kimi açılır. Keçid yoxdursa və ünvanda koordinat varsa (`40°23'17.4"N 49°48'12.3"E` və ya `40.38, 49.80`), Waze həmin nöqtəyə yol göstərir; yoxdursa ünvan mətni Waze-də axtarılır. "Xəritə keçidi" xanasına paylaşılan mətn bütöv yapışdırıla bilər — yalnız keçid saxlanır. Qısa Google keçidləri (`maps.app.goo.gl`) koordinatsızdır, ona görə Google Maps-də açılır.
 
+## İşçi hesabları və rollar (1.2.1)
+- **Boss** — tək əsas hesab. Hər hesabı, o cümlədən super adminləri yaradır, dəyişir və silir. Tətbiqdən yaradılmır və silinmir; `--init` boss yoxdursa ən köhnə aktiv super admini boss edir. Başqa hesaba keçirmək: bazada `UPDATE staff SET role = 'super' WHERE role = 'boss'; UPDATE staff SET role = 'boss' WHERE login = '…';`.
+- **Super admin** — bütün bölmələri görür, yalnız satıcı və sürücü hesablarını yaradır, dəyişir və silir. Super admin yarada, başqa super admini və boss-u dəyişə bilmir.
+- **Satıcı və sürücü** işçi hesablarına toxuna bilmir. Heç kim öz hesabını silə bilmir.
+- **Silmə:** hesab siyahılardan çıxır, girişləri bağlanır və bərpa olunmur; sətir bazada qalır (`staff.deleted`), çünki sifariş, ödəniş və zəng tarixçəsi ona bağlıdır. Sürücünün gözləyən sifarişləri sürücüsüz qalır. Login boşalır və yenidən istifadə oluna bilər.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
-- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–08: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt, bağlı tətbiqdə gələn zəng, 1.2.0 yenilikləri (08 üçün sınaq bazasında bu günə gözləyən və çatdırılmış sifariş olmalıdır). Əvvəlcə: `adb shell dumpsys deviceidle whitelist +az.xanliqlar.app` və `adb shell appops set az.xanliqlar.app USE_FULL_SCREEN_INTENT allow` (sistem pəncərələri axını kəsməsin). 07 zamanı eyni hesabla başqa açıq sessiya (məs. brauzer) olmasın — zəngi o tutur.
+- `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–08: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt, bağlı tətbiqdə gələn zəng, 1.2.0 yenilikləri, işçi silmə ekranı (08 üçün sınaq bazasında bu günə gözləyən və çatdırılmış sifariş olmalıdır). Əvvəlcə: `adb shell dumpsys deviceidle whitelist +az.xanliqlar.app` və `adb shell appops set az.xanliqlar.app USE_FULL_SCREEN_INTENT allow` (sistem pəncərələri axını kəsməsin). 07 zamanı eyni hesabla başqa açıq sessiya (məs. brauzer) olmasın — zəngi o tutur.
 
 ## Müştəri köçürməsi
 `./xanliqlar-server --migrate-customers /var/www/xanliqlar/data/customers.json` — təkrar işlədilə bilər, yalnız yeni müştəriləri əlavə edir.

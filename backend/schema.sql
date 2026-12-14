@@ -166,3 +166,8 @@ ALTER TABLE staff ADD COLUMN IF NOT EXISTS zone_ids integer[] NOT NULL DEFAULT '
 UPDATE staff SET zone_ids = ARRAY[zone_id] WHERE zone_id IS NOT NULL AND zone_ids = '{}';
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS returned integer;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup boolean NOT NULL DEFAULT false;
+
+-- v1.2.1: "boss" rolu (tək hesab; super adminləri yalnız o yaradır və silir) və işçinin silinməsi (sətir tarixçə üçün qalır)
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false;
+ALTER TABLE staff DROP CONSTRAINT IF EXISTS staff_role_check;
+ALTER TABLE staff ADD CONSTRAINT staff_role_check CHECK (role IN ('boss','super','seller','driver'));

@@ -26,7 +26,8 @@ views.staff = async (_, current) => {
   if (!current()) return;
   page({
     title: 'İşçilər',
-    body: `<div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'super' ? 'shield' : 'user', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${zoneIds(s).length ? ' · ' + zns(s) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', 'edit', s.id)).join('')}</div>`,
+    body: `<div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'seller' ? 'user' : 'shield', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${zoneIds(s).length ? ' · ' + zns(s) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', staffRight(s) || s.id === U().id ? 'edit' : '', s.id)).join('')}</div>
+      ${U().role === 'boss' ? '' : '<p class="hint">Super admin və boss hesablarını yalnız boss dəyişə və silə bilər.</p>'}`,
     fab: `<button class="topact" data-act="add">${ic('plus', 'sm')}Yeni</button>`,
     a: { add: () => go('staffForm', { role: 'seller', permissions: {}, active: true }), edit: id => go('staffForm', { ...rows.find(s => s.id === id) }) },
   });
@@ -43,20 +44,25 @@ views.staffForm = s => {
       ${field('lock', s.id ? 'Yeni parol (dəyişmək üçün)' : 'Parol (ən azı 6 simvol)', inp('spass', s.password, 'type="text" autocomplete="off"'))}
       ${field('phone', 'Telefon', inp('sphone', s.phone, 'type="tel"'))}
       <h2 class="group">Rol</h2>
-      <div class="seg">${[['driver', 'Sürücü'], ['seller', 'Satıcı'], ['super', 'Super admin']].map(([k, l]) => `<button type="button" class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}" aria-pressed="${s.role === k}">${l}</button>`).join('')}</div>
+      ${s.role === 'boss' ? '<p class="hint">Boss — əsas hesab. Rolu dəyişmir.</p>' : s.id === U().id ? '' : `<div class="seg">${[['driver', 'Sürücü'], ['seller', 'Satıcı'], ...(U().role === 'boss' ? [['super', 'Super admin']] : [])].map(([k, l]) => `<button type="button" class="chip ${s.role === k ? 'on' : ''}" data-act="role" data-arg="${k}" aria-pressed="${s.role === k}">${l}</button>`).join('')}</div>`}
       <h2 class="group">Zonalar</h2>
       <div class="chips wrap" style="margin:0 0 4px">${zonesActive().map(z => `<span class="chip ${s.zones.includes(z.id) ? 'on' : ''}" data-act="szone" data-arg="${z.id}" role="button" aria-pressed="${s.zones.includes(z.id)}">${esc(z.name)}</span>`).join('')}</div>
       <p class="hint" style="margin-top:0">Bir neçə zona seçmək olar. Sürücü bu zonaların müştərilərini görür, yeni sifariş avtomatik ona təyin olunur.</p>
       ${field('map', 'Wialon maşın adı və ya ID', inp('swialon', s.wialon_unit_id, 'placeholder="Canlı xəritə üçün"'))}
-      ${s.role === 'super' ? '<p class="hint">Super admin bütün icazələrə malikdir.</p>' : `<h2 class="group">İcazələr</h2><div class="card" style="padding:2px 14px">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
-      <div class="card" style="padding:2px 14px;margin-top:10px"><label class="check"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label></div>`,
+      ${s.role === 'super' || s.role === 'boss' ? `<p class="hint">${ROLE[s.role]} bütün icazələrə malikdir.</p>` : `<h2 class="group">İcazələr</h2><div class="card" style="padding:2px 14px">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
+      <div class="card" style="padding:2px 14px;margin-top:10px"><label class="check"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label></div>
+      ${s.id && s.id !== U().id && staffRight(s) ? `<button class="btn danger" style="margin-top:10px" data-act="del">İşçini sil</button>` : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}${s.id ? 'Yadda saxla' : 'İşçini yarat'}</button>`,
     a: {
       role: v => { keep(); s.role = v; s.permissions = {}; render(); },
+      del: async () => {
+        if (!await ask(`${s.name} silinsin?`, 'Hesab siyahıdan çıxır və daha daxil ola bilmir. Onun sifariş və ödəniş tarixçəsi qalır, gözləyən sifarişləri sürücüsüz olur.', 'Sil', true)) return;
+        await send('DELETE', 'staff/' + s.id); S.boot = await get('bootstrap', true); toast('İşçi silindi'); back();
+      },
       szone: v => { keep(); const i = s.zones.indexOf(+v); i < 0 ? s.zones.push(+v) : s.zones.splice(i, 1); render(); },
       save: (_, el) => busy(el, async () => {
         keep();
-        const body = { ...s, active: $('#sactive').checked, zone_id: s.zones[0] || null, zone_ids: s.zones, permissions: s.role === 'super' ? {} : s.permissions };
+        const body = { ...s, active: $('#sactive').checked, zone_id: s.zones[0] || null, zone_ids: s.zones, permissions: s.role === 'super' || s.role === 'boss' ? {} : s.permissions };
         if (!body.name || !body.login) return toast('Ad və login boş ola bilməz');
         if (!s.id && (body.password || '').length < 6) return toast('Parol ən azı 6 simvol olmalıdır');
         await send(s.id ? 'PUT' : 'POST', s.id ? 'staff/' + s.id : 'staff', body);

@@ -2,7 +2,7 @@
 use crate::db::{err, need, now_ms, Db, E, P, R};
 use crate::js::*;
 use crate::p;
-use crate::{can, hash_pass, new_pass, random_bytes, sha, App, PERMS};
+use crate::{can, is_admin, hash_pass, new_pass, random_bytes, sha, App, PERMS};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ const ROUTES: &[(&str, Perm)] = &[
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
     ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
     ("GET /api/rtc/poll", Auth), ("POST /api/rtc/signal", Auth), ("GET /api/rtc/ice", Auth), ("GET /api/rtc/peers", Auth), ("GET /api/notifications", Auth),
-    ("GET /api/staff", Admin), ("POST /api/staff", Admin), ("PUT /api/staff/:id", Admin), ("POST /api/zones", Admin), ("PUT /api/zones/:id", Admin),
+    ("GET /api/staff", Admin), ("POST /api/staff", Admin), ("PUT /api/staff/:id", Admin), ("DELETE /api/staff/:id", Admin), ("POST /api/zones", Admin), ("PUT /api/zones/:id", Admin),
     ("POST /api/products", Admin), ("PUT /api/products/:id", Admin), ("PUT /api/settings", Admin), ("GET /api/app/version", Open),
 ];
 
@@ -153,8 +153,13 @@ fn staff_fields(b: &Value) -> R<Staff> {
         phone: Some(norm_phone(&text(at(b, "phone")))).filter(|x| !x.is_empty()), zone: zones.first().map(|z| z.to_string()),
         zones: format!("{{{}}}", zones.iter().map(|z| z.to_string()).collect::<Vec<_>>().join(",")), unit: opt_text(at(b, "wialon_unit_id")), active: at(b, "active") != &json!(false) };
     need(!f.name.is_empty() && !f.login.is_empty(), "Ad və login boş ola bilməz")?;
-    need(["super", "seller", "driver"].contains(&f.role.as_str()), "Rol səhvdir")?;
+    need(["boss", "super", "seller", "driver"].contains(&f.role.as_str()), "Rol səhvdir")?;
     Ok(f)
+}
+/// İşçi hüquqları: boss hər hesabı (super admin daxil) yaradır, dəyişir və silir; super admin yalnız satıcı və sürücünü.
+/// Boss hesabı tək olur: API ilə yaradılmır və silinmir.
+fn staff_right(u: &Value, target_role: &str) -> bool {
+    match target_role { "seller" | "driver" => true, "super" => u["role"] == "boss", _ => false }
 }
 fn product_fields(b: &Value) -> R<Vec<P>> {
     let (name, price) = (trimmed(at(b, "name")), money(at(b, "price")));
@@ -462,7 +467,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
 
         // Kassa və xərclər
         "GET /api/cash" => {
-            let sid = if u["role"] == "super" && is_uuid_s(c.q("staff")) { Some(c.q("staff").to_string()) } else { uid };
+            let sid = if is_admin(u) && is_uuid_s(c.q("staff")) { Some(c.q("staff").to_string()) } else { uid };
             let sum = db.row(
                 "SELECT (SELECT COALESCE(sum(amount), 0) FROM payments WHERE collected_by = $1::uuid AND method = 'cash')
                       - (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE staff_id = $1::uuid) AS balance,
@@ -657,9 +662,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
 
         // İdarəetmə (yalnız super admin)
-        "GET /api/staff" => db.rows("SELECT id, name, login, role, permissions, phone, zone_id, zone_ids, wialon_unit_id, active FROM staff ORDER BY active DESC, role, name", p![]).await?.into(),
+        "GET /api/staff" => db.rows("SELECT id, name, login, role, permissions, phone, zone_id, zone_ids, wialon_unit_id, active FROM staff WHERE NOT deleted ORDER BY active DESC, role, name", p![]).await?.into(),
         "POST /api/staff" => {
             let f = staff_fields(b)?;
+            need(staff_right(u, &f.role), "Bu rolda hesabı yalnız boss yarada bilər")?;
             let pw = text(at(b, "password"));
             need(pw.chars().count() >= 6, "Parol ən azı 6 simvol olmalıdır")?;
             let (salt, hash) = new_pass(&pw);
@@ -669,7 +675,9 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
         "PUT /api/staff/:id" => {
             let f = staff_fields(b)?;
-            if u["id"] == c.id.as_str() { need(f.role == "super" && f.active, "Öz rolunuzu və ya aktivliyinizi dəyişə bilməzsiniz")?; }
+            let Some(cur) = db.row("SELECT role FROM staff WHERE id = $1::uuid AND NOT deleted", p![&c.id]).await? else { return err(404, "İşçi tapılmadı"); };
+            if u["id"] == c.id.as_str() { need(u["role"] == f.role.as_str() && f.active, "Öz rolunuzu və ya aktivliyinizi dəyişə bilməzsiniz")?; }
+            else if !(staff_right(u, cur["role"].as_str().unwrap_or("")) && staff_right(u, &f.role)) { return err(403, "Bu hesabı yalnız boss dəyişə bilər"); }
             let active = f.active;
             db.try_exec("UPDATE staff SET name=$1, login=$2, role=$3, permissions=$4::jsonb, phone=$5, zone_id=$6::int, wialon_unit_id=$7, active=$8::bool, zone_ids=$10::int[] WHERE id=$9::uuid",
                 p![f.name, f.login, f.role, f.perms, f.phone, f.zone, f.unit, f.active, &c.id, f.zones]).await.map_err(|e| crate::db::dup(e, "Bu login artıq var"))?;
@@ -681,6 +689,16 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 db.exec("DELETE FROM sessions WHERE staff_id = $1::uuid AND staff_id <> $2::uuid", p![&c.id, uid]).await?; // parol dəyişdi → köhnə girişlər bağlanır
             }
             if !active { db.exec("DELETE FROM sessions WHERE staff_id = $1::uuid", p![&c.id]).await?; }
+            json!({})
+        }
+        // Silinən hesab bazada qalır (sifariş, ödəniş və zəng tarixçəsi onun adına bağlıdır), amma siyahılardan çıxır və girə bilmir.
+        "DELETE /api/staff/:id" => {
+            let Some(cur) = db.row("SELECT role FROM staff WHERE id = $1::uuid AND NOT deleted", p![&c.id]).await? else { return Ok(json!({})); };
+            need(u["id"] != c.id.as_str(), "Öz hesabınızı silə bilməzsiniz")?;
+            if !staff_right(u, cur["role"].as_str().unwrap_or("")) { return err(403, "Bu hesabı yalnız boss silə bilər"); }
+            db.exec("UPDATE staff SET deleted = true, active = false, login = login || '#' || left(id::text, 8), wialon_unit_id = NULL WHERE id = $1::uuid", p![&c.id]).await?;
+            db.exec("DELETE FROM sessions WHERE staff_id = $1::uuid", p![&c.id]).await?;
+            db.exec("UPDATE orders SET driver_id = NULL WHERE driver_id = $1::uuid AND status = 'pending'", p![&c.id]).await?; // gözləyən sifarişləri yenidən təyin etmək olsun
             json!({})
         }
         "POST /api/zones" => {
@@ -717,6 +735,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
     })
 }
 
+/// Boss yoxdursa ən köhnə aktiv super admin boss olur (təkrar işlədilə bilər).
+const BOSS_SQL: &str = "UPDATE staff SET role = 'boss' WHERE NOT EXISTS (SELECT 1 FROM staff WHERE role = 'boss' AND NOT deleted)
+    AND id = (SELECT id FROM staff WHERE role = 'super' AND active AND NOT deleted ORDER BY created_at LIMIT 1)";
+
 // ── Əmrlər: --init (sxem + ilkin məlumat), --create-admin, --set-password, --set-admin, --rezone, --migrate-customers ──
 pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
     let mut db = Db::Pool(pool.clone());
@@ -735,6 +757,7 @@ pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
                     if old != new { db.exec(&format!("UPDATE {t} SET phone = $1 WHERE id::text = $2"), p![new, s(&r["id"])]).await.map_err(e)?; }
                 }
             }
+            db.exec(BOSS_SQL, p![]).await.map_err(e)?;
             println!("init ok");
         }
         "--rezone" => { // zonasız müştərilərə ünvandan zona tap
@@ -763,7 +786,7 @@ pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
             if login.is_empty() || password.chars().count() < 6 { return Err("Login boş ola bilməz, parol ən azı 6 simvol olmalıdır".into()); }
             let (salt, hash) = new_pass(password);
             let Some(r) = db.row("UPDATE staff SET login = $1, pass_hash = $2, pass_salt = $3, active = true
-                                  WHERE id = (SELECT id FROM staff WHERE role = 'super' ORDER BY created_at LIMIT 1) RETURNING id", p![login, hash, salt]).await.map_err(e)? else { return Err("Super admin yoxdur (--create-admin)".into()); };
+                                  WHERE id = (SELECT id FROM staff WHERE role IN ('boss', 'super') AND NOT deleted ORDER BY role, created_at LIMIT 1) RETURNING id", p![login, hash, salt]).await.map_err(e)? else { return Err("Admin yoxdur (--create-admin)".into()); };
             db.exec("DELETE FROM sessions WHERE staff_id = $1::uuid", p![s(&r["id"])]).await.map_err(e)?;
             println!("Super admin yeniləndi: {login}");
         }
@@ -772,6 +795,7 @@ pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
             let (salt, hash) = new_pass(&password);
             db.exec("INSERT INTO staff (name, login, pass_hash, pass_salt, role) VALUES ('Super admin', 'admin', $1, $2, 'super')
                      ON CONFLICT (login) DO UPDATE SET pass_hash = $1, pass_salt = $2, active = true", p![hash, salt]).await.map_err(e)?;
+            db.exec(BOSS_SQL, p![]).await.map_err(e)?;
             println!("login: admin\nparol: {password}");
         }
         // Köhnə xanliqlar customers.json → customers cədvəli. Təkrar işlədilə bilər (yalnız yeni müştəriləri əlavə edir).
@@ -817,5 +841,8 @@ mod tests {
         assert_eq!(phone_like("Elmira 5"), "%Elmira 5%");
         assert_eq!(first_url("Waze ilə get: https://waze.com/ul/abc?x=1 çatanda zəng et"), "https://waze.com/ul/abc?x=1");
         assert_eq!(first_url(" Bakı, Nizami 5 "), "Bakı, Nizami 5");
+        let (boss, sup) = (json!({ "role": "boss" }), json!({ "role": "super" }));
+        assert!(staff_right(&boss, "super") && staff_right(&boss, "driver") && !staff_right(&boss, "boss"));
+        assert!(staff_right(&sup, "seller") && !staff_right(&sup, "super") && !staff_right(&sup, "boss"));
     }
 }

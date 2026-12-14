@@ -1,0 +1,32 @@
+# İşçi silmə: boss/super admin sürücünü açır, "İşçini sil" → təsdiq vərəqi (silmir — yalnız ekranı yoxlayır). 01-giris-dən sonra.
+appId: az.xanliqlar.app
+---
+- launchApp
+- extendedWaitUntil:
+    visible: ".*Bu gün yığılan.*"
+    timeout: 20000
+- tapOn: "Daha çox"
+- scrollUntilVisible:
+    element: ".*Sürücü və satıcı hesabları.*"
+    direction: DOWN
+    centerElement: true
+- tapOn: ".*Sürücü və satıcı hesabları.*"
+- extendedWaitUntil:
+    visible: ".*Sürücü ·.*"
+    timeout: 10000
+- takeScreenshot: 40-isciler
+- tapOn:
+    text: ".*Sürücü ·.*"
+    index: 0
+- scrollUntilVisible:
+    element: ".*İşçini sil.*"
+    direction: DOWN
+    centerElement: true
+- takeScreenshot: 41-isci-formasi
+- tapOn: ".*İşçini sil.*"
+- extendedWaitUntil:
+    visible: ".*daha daxil ola bilmir.*"
+    timeout: 5000
+- takeScreenshot: 42-silme-tesdiqi
+- back
+- assertVisible: ".*İşçini sil.*"
