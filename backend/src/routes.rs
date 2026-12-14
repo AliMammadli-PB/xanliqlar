@@ -1,0 +1,720 @@
+//! Marşrutlar. Hər biri köhnə (Node.js) serverdəki ilə eyni sorğunu qəbul edir və eyni cavabı qaytarır.
+use crate::db::{err, need, now_ms, Db, E, P, R};
+use crate::js::*;
+use crate::p;
+use crate::{can, hash_pass, new_pass, random_bytes, sha, App, PERMS};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub struct Ctx { pub u: Value, pub token: String, pub qs: HashMap<String, String>, pub ip: String, pub body: Value, pub id: String }
+impl Ctx { fn q(&self, k: &str) -> &str { self.qs.get(k).map(String::as_str).unwrap_or("") } }
+
+/// Open = açıq, Auth = istənilən giriş etmiş, Admin = super, Any = icazələrdən biri kifayətdir.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Perm { Open, Auth, Admin, Any(&'static [&'static str]) }
+use Perm::*;
+const OD: Perm = Any(&["orders", "deliver"]);
+const ROUTES: &[(&str, Perm)] = &[
+    ("POST /api/login", Open), ("POST /api/logout", Auth), ("GET /api/bootstrap", Auth),
+    ("GET /api/customers", Any(&["customers"])), ("GET /api/customers/:id", Any(&["customers"])), ("POST /api/customers", Any(&["customers_edit"])),
+    ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth),
+    ("GET /api/orders", OD), ("GET /api/orders/:id", OD), ("POST /api/orders", OD), ("PUT /api/orders/:id", Any(&["orders"])), ("POST /api/orders/:id/complete", OD),
+    ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth),
+    ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
+    ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
+    ("GET /api/rtc/poll", Auth), ("POST /api/rtc/signal", Auth), ("GET /api/rtc/ice", Auth), ("GET /api/rtc/peers", Auth), ("GET /api/notifications", Auth),
+    ("GET /api/staff", Admin), ("POST /api/staff", Admin), ("PUT /api/staff/:id", Admin), ("POST /api/zones", Admin), ("PUT /api/zones/:id", Admin),
+    ("POST /api/products", Admin), ("PUT /api/products/:id", Admin), ("PUT /api/settings", Admin), ("GET /api/app/version", Open),
+];
+
+/// Metod və ünvana uyğun marşrut: (ad, icazə, :id dəyəri).
+pub fn find(method: &str, path: &str) -> Option<(&'static str, Perm, String)> {
+    let segs: Vec<&str> = path.split('/').collect();
+    ROUTES.iter().find_map(|(name, perm)| {
+        let (m, pat) = name.split_once(' ')?;
+        let pats: Vec<&str> = pat.split('/').collect();
+        if m != method || pats.len() != segs.len() { return None; }
+        let mut id = String::new();
+        for (p, s) in pats.iter().zip(&segs) {
+            if *p == ":id" { if s.is_empty() { return None; } id = s.to_string(); } else if p != s { return None; }
+        }
+        Some((*name, *perm, id))
+    })
+}
+
+/// Dəyər → sorğu parametri (null → NULL).
+fn s(v: &Value) -> P {
+    match v { Value::Null => None, Value::String(x) => Some(x.clone()), Value::Number(n) => Some(fmt(n.as_f64().unwrap_or(f64::NAN))), o => Some(o.to_string()) }
+}
+/// `x || d` ədədlər üçün.
+fn or(f: f64, d: f64) -> f64 { if f.is_nan() || f == 0.0 { d } else { f } }
+fn obj(pairs: Vec<(&str, Value)>) -> Value { Value::Object(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()) }
+fn merge(base: Option<Value>, extra: Vec<(&str, Value)>) -> Value {
+    let mut m = match base { Some(Value::Object(m)) => m, _ => Map::new() };
+    for (k, v) in extra { m.insert(k.to_string(), v); }
+    Value::Object(m)
+}
+
+fn user_out(u: &Value) -> Value {
+    let perms: Map<String, Value> = PERMS.iter().chain(&["admin"]).map(|p| (p.to_string(), json!(can(u, p)))).collect();
+    json!({ "id": u["id"], "name": u["name"], "login": u["login"], "role": u["role"], "zone_id": u["zone_id"], "perms": perms })
+}
+/// Sürücü yalnız öz zonasını görür (siyahılarda).
+fn zone_scope(u: &Value, asked: &str) -> P {
+    if u["role"] == "driver" && truthy(&u["zone_id"]) { s(&u["zone_id"]) } else if asked.is_empty() { None } else { Some(fmt(num_s(asked))) }
+}
+async fn settings(db: &mut Db) -> R<Value> {
+    Ok(Value::Object(db.rows("SELECT key, value FROM settings", p![]).await?.into_iter().map(|r| (text(&r["key"]), r["value"].clone())).collect()))
+}
+async fn detect_zone(db: &mut Db, address: &str) -> R<Option<i64>> {
+    let zones: Vec<(i64, String)> = db.rows("SELECT id, name FROM zones WHERE active", p![]).await?.iter().map(|z| (z["id"].as_i64().unwrap_or(0), text(&z["name"]))).collect();
+    Ok(crate::zones::match_zone(address, &zones))
+}
+async fn body_zone(db: &mut Db, b: &Value, address: &str) -> R<P> {
+    Ok(if truthy(at(b, "zone_id")) { Some(fmt(num(at(b, "zone_id")))) } else { detect_zone(db, address).await?.map(|z| z.to_string()) })
+}
+
+const ORDER_SELECT: &str = "
+  SELECT o.id, o.customer_id, o.driver_id, o.zone_id, o.plan_date, o.status, o.total_amount, o.note, o.completed_at,
+    c.name AS customer_name, c.phone, c.address, c.address_url, c.canister_count, b.debt, s.name AS driver_name,
+    (SELECT json_agg(json_build_object('product_id', i.product_id, 'name', p.name, 'qty', i.qty, 'unit_price', i.unit_price, 'is_canister', p.is_canister))
+       FROM order_items i JOIN products p ON p.id = i.product_id WHERE i.order_id = o.id) AS items,
+    (SELECT COALESCE(sum(amount), 0) FROM payments WHERE order_id = o.id) AS paid
+  FROM orders o JOIN customers c ON c.id = o.customer_id
+  JOIN customer_balance b ON b.customer_id = c.id LEFT JOIN staff s ON s.id = o.driver_id";
+
+struct Customer { name: String, phone: String, address: String, address_url: String, note: String, canisters: i64 }
+fn customer_fields(b: &Value) -> R<Customer> {
+    let name = trimmed(at(b, "name"));
+    need(!name.is_empty(), "Ad boş ola bilməz")?;
+    Ok(Customer { name, phone: text(at(b, "phone")).chars().filter(|c| c.is_ascii_digit() || *c == '+').collect(), address: trimmed(at(b, "address")),
+        address_url: trimmed(at(b, "address_url")), note: trimmed(at(b, "note")), canisters: parse_int(at(b, "canister_count")).unwrap_or(0).max(0) })
+}
+
+struct Staff { name: String, login: String, role: String, perms: String, phone: P, zone: P, unit: P, active: bool }
+fn staff_fields(b: &Value) -> R<Staff> {
+    let perms: Map<String, Value> = at(b, "permissions").as_object().map(|o| o.iter().filter(|(k, _)| PERMS.contains(&k.as_str())).map(|(k, v)| (k.clone(), json!(truthy(v)))).collect()).unwrap_or_default();
+    let zone = num(at(b, "zone_id"));
+    let f = Staff { name: trimmed(at(b, "name")), login: trimmed(at(b, "login")), role: at(b, "role").as_str().unwrap_or("").to_string(), perms: Value::Object(perms).to_string(),
+        phone: opt_text(at(b, "phone")), zone: (zone != 0.0 && !zone.is_nan()).then(|| fmt(zone)), unit: opt_text(at(b, "wialon_unit_id")), active: at(b, "active") != &json!(false) };
+    need(!f.name.is_empty() && !f.login.is_empty(), "Ad və login boş ola bilməz")?;
+    need(["super", "seller", "driver"].contains(&f.role.as_str()), "Rol səhvdir")?;
+    Ok(f)
+}
+fn product_fields(b: &Value) -> R<Vec<P>> {
+    let (name, price) = (trimmed(at(b, "name")), money(at(b, "price")));
+    need(!name.is_empty() && price >= 0.0, "Ad və ya qiymət səhvdir")?;
+    Ok(p![name, price, at(b, "is_canister") != &json!(false), at(b, "active") != &json!(false)])
+}
+
+// ── GPS ─────────────────────────────────────────────────────────────────────
+/// İstifadəçinin görə biləcəyi maşınlar (sürücü yalnız özünü görür).
+async fn units_for(g: &mut crate::gps::Gps, db: &mut Db, u: &Value) -> R<Vec<Value>> {
+    let staff = db.rows("SELECT id, name, zone_id, wialon_unit_id FROM staff WHERE active AND wialon_unit_id IS NOT NULL", p![]).await?;
+    let fold = |v: &Value| crate::zones::fold(v.as_str().unwrap_or(""));
+    let mut units = g.units().await?;
+    for un in units.iter_mut() {
+        if let Some(st) = staff.iter().find(|st| st["wialon_unit_id"] == un["id"] || fold(&st["wialon_unit_id"]) == fold(&un["name"])) {
+            un["staff_id"] = st["id"].clone(); un["staff_name"] = st["name"].clone(); un["zone_id"] = st["zone_id"].clone();
+        }
+    }
+    if u["role"] == "driver" { units.retain(|un| un.get("staff_id") == Some(&u["id"])); }
+    Ok(units)
+}
+
+// ── Daxili zəng: WebRTC siqnallaşması ───────────────────────────────────────
+// Səs və görüntü telefonlar arasında birbaşa gedir; server yalnız "zəng gəlir / qəbul / bitdi" siqnallarını ötürür.
+// Hər işçinin iki kanalı ola bilər: tətbiqin özü (ekran açıq olanda) və APK-nın arxa fon xidməti ("bg") — tətbiq bağlı olanda
+// gələn zəngi və yeni sifarişi o göstərir. Hadisə hər iki kanala yazılır.
+struct Waiting<'a> { app: &'a App, id: &'a str, gen: u64 }
+impl Drop for Waiting<'_> { // cavab verildi və ya cihaz bağlantını kəsdi (sorğu atıldı) → kanal daha gözləmir
+    fn drop(&mut self) { if let Some(p) = self.app.rtc.lock().unwrap().get_mut(self.id) { if p.gen == self.gen { p.waiting = false; } } }
+}
+/// Uzun sorğu: hadisə gələnədək (ən çox 25 san) gözləyir; eyni zamanda "onlayn" nişanıdır.
+async fn rtc_poll(app: &App, c: &Ctx) -> Value {
+    let bg = c.q("ch") == "bg";
+    let id = format!("{}{}", c.u["id"].as_str().unwrap_or(""), if bg { "|bg" } else { "" });
+    let (gen, notify) = {
+        let mut m = app.rtc.lock().unwrap();
+        let p = m.entry(id.clone()).or_default();
+        p.gen += 1;
+        p.notify.notify_waiters(); // eyni kanalın əvvəlki gözləyən sorğusu buraxılır (boş cavab alır — aşağıda)
+        p.seen = now_ms();
+        (p.gen, p.notify.clone())
+    };
+    let wake = notify.notified(); // bu andan sonrakı oyatmalar itmir
+    tokio::pin!(wake);
+    let _waiting = Waiting { app, id: &id, gen };
+    let wait = { let mut m = app.rtc.lock().unwrap(); let p = m.get_mut(&id).unwrap(); let w = p.gen == gen && p.queue.is_empty(); if w { p.waiting = true; } w };
+    // arxa fon xidməti daha uzun gözləyir (telefonu az oyadır); Cloudflare 100 saniyədən sonra kəsir
+    if wait { let _ = tokio::time::timeout(std::time::Duration::from_secs(if bg { 55 } else { 25 }), wake).await; }
+    let mut m = app.rtc.lock().unwrap();
+    let p = m.get_mut(&id).unwrap();
+    // Bu sorğunu yenisi əvəz edibsə növbəyə toxunulmur: hadisələri canlı sorğu alsın. Cihaz bağlantını kəsibsə bura heç çatmır.
+    if p.gen != gen { return json!({ "events": [] }); }
+    p.waiting = false;
+    p.seen = now_ms();
+    let now = p.seen;
+    json!({ "events": p.queue.drain(..).filter(|e| now - e["at"].as_i64().unwrap_or(0) < 60000).collect::<Vec<_>>() })
+}
+
+pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value> {
+    let (u, b) = (&c.u, &c.body);
+    let uid = s(&u["id"]);
+    Ok(match name {
+        "POST /api/login" => {
+            { // ponytail: yaddaşda, tək proses üçün kifayətdir
+                let (mut m, now) = (app.logins.lock().unwrap(), now_ms());
+                let tries = m.entry(c.ip.clone()).or_default();
+                tries.retain(|t| now - t < 600_000);
+                if tries.len() >= 10 { return err(429, "Çox cəhd. 10 dəqiqə sonra yoxlayın."); }
+                tries.push(now);
+            }
+            let found = db.row("SELECT * FROM staff WHERE lower(login) = lower($1) AND active", p![trimmed(at(b, "login"))]).await?;
+            let ok = match &found {
+                Some(st) => {
+                    let (pw, salt, hash) = (text(at(b, "password")), text(&st["pass_salt"]), text(&st["pass_hash"]));
+                    tokio::task::spawn_blocking(move || { // sabit vaxtlı müqayisə
+                        let (a, h) = (hash_pass(&pw, &salt), hash.to_lowercase());
+                        a.len() == h.len() && a.bytes().zip(h.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+                    }).await.unwrap_or(false)
+                }
+                None => false,
+            };
+            let Some(st) = found.filter(|_| ok) else { return err(401, "Login və ya parol səhvdir"); };
+            let token = hex::encode(random_bytes::<32>());
+            db.exec("INSERT INTO sessions (token_hash, staff_id, expires_at) VALUES ($1, $2::uuid, now() + interval '60 days')", p![sha(&token), s(&st["id"])]).await?;
+            json!({ "token": token, "user": user_out(&st) })
+        }
+        "POST /api/logout" => { db.exec("DELETE FROM sessions WHERE token_hash = $1", p![sha(&c.token)]).await?; json!({}) }
+
+        "GET /api/bootstrap" => obj(vec![
+            ("user", user_out(u)),
+            ("zones", db.rows("SELECT id, name, active FROM zones ORDER BY name", p![]).await?.into()),
+            ("products", db.rows("SELECT id, name, price, is_canister, active FROM products ORDER BY id", p![]).await?.into()),
+            ("drivers", db.rows("SELECT id, name, zone_id FROM staff WHERE role = 'driver' AND active ORDER BY name", p![]).await?.into()),
+            ("settings", settings(db).await?),
+            ("release", app.latest_release()),
+        ]),
+
+        // Müştərilər
+        "GET /api/customers" => {
+            let (q, filter, zone) = (c.q("q").trim().to_string(), c.q("filter"), zone_scope(u, c.q("zone")));
+            let days = fmt(or(num(at(&settings(db).await?, "inactive_days")), 90.0));
+            let inactive = format!("(c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => {days}))");
+            let rows = db.rows(&format!(
+                "SELECT c.id, c.name, c.phone, c.address, c.zone_id, c.canister_count, c.last_order_at, b.debt
+                 FROM customers c JOIN customer_balance b ON b.customer_id = c.id
+                 WHERE c.active AND ($1 = '' OR c.name ILIKE $2 OR c.phone ILIKE $2 OR c.id::text = $1)
+                   AND ($3::int IS NULL OR c.zone_id = $3::int)
+                   AND ($4 <> 'debt' OR b.debt > 0) AND ($4 <> 'paid' OR b.debt <= 0) AND ($4 <> 'inactive' OR {inactive})
+                 ORDER BY {} LIMIT 50 OFFSET $5::int", if filter == "debt" { "b.debt DESC" } else { "c.name" }),
+                p![&q, format!("%{q}%"), zone.clone(), filter, or(num_s(c.q("offset")), 0.0)]).await?;
+            let counts = db.row(&format!(
+                "SELECT count(*)::int AS total, count(*) FILTER (WHERE b.debt > 0)::int AS debt, count(*) FILTER (WHERE {inactive})::int AS inactive
+                 FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active AND ($1::int IS NULL OR c.zone_id = $1::int)"), p![zone]).await?;
+            json!({ "rows": rows, "counts": counts })
+        }
+        "GET /api/customers/:id" => {
+            let Some(cust) = db.row("SELECT c.*, b.debt FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.id = $1::bigint", p![&c.id]).await? else { return err(404, "Müştəri tapılmadı"); };
+            let id = s(&cust["id"]);
+            let orders = db.rows(&format!("{ORDER_SELECT} WHERE o.customer_id = $1::bigint ORDER BY o.plan_date DESC, o.id DESC LIMIT 20"), p![id.clone()]).await?;
+            let payments = db.rows(
+                "SELECT p.id, p.amount, p.method, p.note, p.paid_at, s.name AS staff_name FROM payments p LEFT JOIN staff s ON s.id = p.collected_by
+                 WHERE p.customer_id = $1::bigint ORDER BY p.paid_at DESC LIMIT 20", p![id]).await?;
+            merge(Some(cust), vec![("orders", orders.into()), ("payments", payments.into())])
+        }
+        "POST /api/customers" => {
+            let (f, debt) = (customer_fields(b)?, money_or0(at(b, "opening_debt")));
+            need(!debt.is_nan(), "Borc məbləği səhvdir")?;
+            let zone = body_zone(db, b, &f.address).await?;
+            db.row("INSERT INTO customers (name, phone, address, address_url, note, canister_count, zone_id, opening_debt)
+                    VALUES ($1,$2,$3,$4,$5,$6::int,$7::int,$8::numeric) RETURNING id, zone_id",
+                p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, debt]).await?.unwrap_or(Value::Null)
+        }
+        "PUT /api/customers/:id" => {
+            let f = customer_fields(b)?;
+            // Toqquşma: cihaz dəyişikliyi köhnə nüsxə üzərində edibsə (oflayn) və müştəri o vaxtdan dəyişibsə — istifadəçi qərar verir (force)
+            if truthy(at(b, "base_updated_at")) && !truthy(at(b, "force")) {
+                let ms = |v: &Value| v.as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
+                let cur = db.row("SELECT updated_at FROM customers WHERE id = $1::bigint", p![&c.id]).await?;
+                if let (Some(now), Some(base)) = (cur.as_ref().and_then(|r| ms(&r["updated_at"])), ms(at(b, "base_updated_at"))) {
+                    if now - base > 1000 { return err(409, "Müştəri başqa cihazda dəyişdirilib"); }
+                }
+            }
+            let zone = body_zone(db, b, &f.address).await?;
+            match db.row("UPDATE customers SET name=$1, phone=$2, address=$3, address_url=$4, note=$5, canister_count=$6::int, zone_id=$7::int, updated_at=now()
+                          WHERE id=$8::bigint RETURNING id", p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, &c.id]).await? {
+                Some(r) => r,
+                None => return err(404, "Müştəri tapılmadı"),
+            }
+        }
+        "DELETE /api/customers/:id" => { // soft-delete
+            db.exec("UPDATE customers SET active = false, updated_at = now() WHERE id = $1::bigint", p![&c.id]).await?;
+            json!({})
+        }
+
+        // Oflayn nüsxə: istifadəçinin görməyə icazəsi olan müştərilər və yaxın günlərin sifarişləri (cihazda IndexedDB-də saxlanır)
+        "GET /api/sync" => {
+            let (at_, days) = (crate::db::now_iso(), or(num(at(&settings(db).await?, "inactive_days")), 90.0));
+            let customers = if can(u, "customers") { db.rows(
+                "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.note, c.zone_id, c.canister_count, c.last_order_at, c.updated_at, b.debt
+                 FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active AND ($1::int IS NULL OR c.zone_id = $1::int) ORDER BY c.name",
+                p![zone_scope(u, "")]).await? } else { vec![] };
+            let orders = if can(u, "orders") || can(u, "deliver") { db.rows(&format!(
+                "{ORDER_SELECT} WHERE o.plan_date BETWEEN current_date - 14 AND current_date + 21 AND ($1::uuid IS NULL OR o.driver_id = $1::uuid) ORDER BY o.plan_date, o.id"),
+                p![if can(u, "orders") { None } else { uid }]).await? } else { vec![] };
+            json!({ "at": at_, "inactive_days": jn(days), "customers": customers, "orders": orders })
+        }
+
+        // Sifarişlər
+        "GET /api/orders" => {
+            let from = c.q("from");
+            let to = Some(c.q("to")).filter(|t| !t.is_empty()).unwrap_or(from);
+            need(is_date_s(from) && is_date_s(to), "Tarix səhvdir")?;
+            let driver = if can(u, "orders") { Some(c.q("driver")).filter(|d| is_uuid_s(d)).map(String::from) } else { uid };
+            let zone = num_s(c.q("zone"));
+            db.rows(&format!("{ORDER_SELECT} WHERE o.plan_date BETWEEN $1::date AND $2::date AND ($3::uuid IS NULL OR o.driver_id = $3::uuid)
+                              AND ($4::int IS NULL OR o.zone_id = $4::int) ORDER BY o.plan_date, o.id"),
+                p![from, to, driver, (zone != 0.0 && !zone.is_nan()).then_some(zone)]).await?.into()
+        }
+        "GET /api/orders/:id" => {
+            match db.row(&format!("{ORDER_SELECT} WHERE o.id = $1::bigint AND ($2::uuid IS NULL OR o.driver_id = $2::uuid)"), p![&c.id, if can(u, "orders") { None } else { uid }]).await? {
+                Some(o) => o,
+                None => return err(404, "Sifariş tapılmadı"),
+            }
+        }
+        "POST /api/orders" => {
+            need(is_date(at(b, "plan_date")), "Plan günü seçilməyib")?;
+            let Some(items) = at(b, "items").as_array().filter(|a| !a.is_empty()) else { return err(400, "Məhsul seçilməyib"); };
+            let cu = at(b, "client_uuid");
+            need(!truthy(cu) || is_uuid(cu), "client_uuid səhvdir")?;
+            if truthy(cu) { // offline təkrar göndəriş → mövcud sifariş
+                if let Some(dup) = db.row("SELECT id, driver_id FROM orders WHERE client_uuid = $1::uuid", p![s(cu)]).await? { return Ok(dup); }
+            }
+            let Some(cust) = db.row("SELECT id, zone_id FROM customers WHERE id = $1::bigint AND active", p![num(at(b, "customer_id"))]).await? else { return err(400, "Müştəri tapılmadı"); };
+            let zone = if truthy(at(b, "zone_id")) { Some(num(at(b, "zone_id"))) } else { cust["zone_id"].as_f64() }.filter(|z| *z != 0.0);
+            let plan = s(at(b, "plan_date"));
+            let (mut driver, mut driver_name) = (None, Value::Null);
+            if !can(u, "orders") { driver = uid.clone(); } // sürücü öz adına satış yaradır
+            else if is_uuid(at(b, "driver_id")) { driver = s(at(b, "driver_id")); }
+            else if let Some(z) = zone.filter(|z| !z.is_nan()) {
+                let pick = db.row(
+                    "SELECT s.id, s.name FROM staff s
+                     LEFT JOIN orders o ON o.driver_id = s.id AND o.plan_date = $2::date AND o.status = 'pending'
+                     WHERE s.role = 'driver' AND s.active AND s.zone_id = $1::int
+                     GROUP BY s.id ORDER BY count(o.id), s.name LIMIT 1", p![z, plan.clone()]).await?;
+                if let Some(d) = pick { driver = s(&d["id"]); driver_name = d["name"].clone(); }
+            }
+            let prods = db.rows("SELECT id, price FROM products WHERE active", p![]).await?;
+            let (mut total, mut lines) = (0.0, vec![]);
+            for it in items {
+                let (pid, qty) = (num(at(it, "product_id")), parse_int(at(it, "qty")).unwrap_or(0));
+                let Some(pr) = prods.iter().find(|p| p["id"].as_f64() == Some(pid)).filter(|_| qty > 0 && qty < 1000) else { return err(400, "Məhsul və ya say səhvdir"); };
+                total += num(&pr["price"]) * qty as f64;
+                lines.push((s(&pr["id"]), qty, s(&pr["price"])));
+            }
+            let o = db.row(
+                "INSERT INTO orders (client_uuid, customer_id, driver_id, zone_id, plan_date, total_amount, note, created_by)
+                 VALUES ($1::uuid,$2::bigint,$3::uuid,$4::int,$5::date,$6::numeric,$7,$8::uuid) RETURNING id, driver_id",
+                p![s(cu).filter(|_| truthy(cu)), s(&cust["id"]), driver, zone, plan, format!("{total:.2}"), opt_text(at(b, "note")), uid]).await?.unwrap_or(Value::Null);
+            for (pid, qty, price) in lines {
+                db.exec("INSERT INTO order_items (order_id, product_id, qty, unit_price) VALUES ($1::bigint,$2::int,$3::int,$4::numeric)", p![s(&o["id"]), pid, qty, price]).await?;
+            }
+            if zone.is_some() && !truthy(&cust["zone_id"]) { db.exec("UPDATE customers SET zone_id = $1::int WHERE id = $2::bigint", p![zone, s(&cust["id"])]).await?; }
+            merge(Some(o), vec![("driver_name", driver_name)])
+        }
+        "PUT /api/orders/:id" => {
+            let Some(o) = db.row("SELECT * FROM orders WHERE id = $1::bigint", p![&c.id]).await? else { return err(404, "Sifariş tapılmadı"); };
+            if o["status"] == "completed" { return err(409, "Tamamlanmış sifariş dəyişdirilə bilməz"); }
+            let status = at(b, "status").as_str().filter(|x| ["pending", "cancelled"].contains(x)).map(String::from).or(s(&o["status"]));
+            let date = if is_date(at(b, "plan_date")) { s(at(b, "plan_date")) } else { s(&o["plan_date"]) };
+            let driver = match b.get("driver_id") { Some(d) => s(d).filter(|_| is_uuid(d)), None => s(&o["driver_id"]) };
+            db.exec("UPDATE orders SET status=$1, plan_date=$2::date, driver_id=$3::uuid WHERE id=$4::bigint", p![status, date, driver, s(&o["id"])]).await?;
+            json!({})
+        }
+        "POST /api/orders/:id/complete" => {
+            let (paid, returned, pay) = (money_or0(at(b, "paid")), parse_int(at(b, "returned")).unwrap_or(0).max(0), at(b, "pay_uuid"));
+            need(paid >= 0.0, "Məbləğ səhvdir")?;
+            need(!truthy(pay) || is_uuid(pay), "pay_uuid səhvdir")?;
+            let pay_id = s(pay).filter(|_| truthy(pay));
+            let Some(o) = db.row("SELECT * FROM orders WHERE id = $1::bigint FOR UPDATE", p![&c.id]).await? else { return err(404, "Sifariş tapılmadı"); };
+            if !can(u, "orders") && o["driver_id"] != u["id"] { return err(403, "Bu sifariş sizə aid deyil"); }
+            if o["status"] == "cancelled" { return err(409, "Sifariş ləğv edilib"); }
+            if o["status"] == "completed" { // eyni əməliyyatın təkrarı → ok; başqa cihaz artıq çatdırıbsa → toqquşma
+                let same = pay_id.is_none() || db.row("SELECT 1 AS x FROM payments WHERE client_uuid = $1::uuid", p![pay_id]).await?.is_some();
+                return if same { Ok(json!({})) } else { err(409, "Sifariş artıq başqa cihazda çatdırılıb") };
+            }
+            if o["status"] == "pending" { // təkrar göndərişdə (offline) ikinci dəfə tətbiq olunmur
+                let n = db.row("SELECT COALESCE(sum(i.qty), 0)::int AS n FROM order_items i JOIN products p ON p.id = i.product_id
+                                WHERE i.order_id = $1::bigint AND p.is_canister", p![s(&o["id"])]).await?.map(|r| num(&r["n"])).unwrap_or(0.0);
+                db.exec("UPDATE orders SET status = 'completed', completed_at = now() WHERE id = $1::bigint", p![s(&o["id"])]).await?;
+                db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int - $2::int), last_order_at = now() WHERE id = $3::bigint",
+                    p![n, returned, s(&o["customer_id"])]).await?;
+            }
+            if paid > 0.0 {
+                db.exec("INSERT INTO payments (client_uuid, customer_id, order_id, collected_by, amount, method)
+                         VALUES ($1::uuid,$2::bigint,$3::bigint,$4::uuid,$5::numeric,$6) ON CONFLICT (client_uuid) DO NOTHING",
+                    p![pay_id, s(&o["customer_id"]), s(&o["id"]), uid, paid, if at(b, "method") == "transfer" { "transfer" } else { "cash" }]).await?;
+            }
+            json!({})
+        }
+
+        // Ödənişlər, borclar
+        "POST /api/payments" => {
+            let (amount, cu) = (money(at(b, "amount")), at(b, "client_uuid"));
+            need(amount > 0.0, "Məbləğ səhvdir")?;
+            need(!truthy(cu) || is_uuid(cu), "client_uuid səhvdir")?;
+            let cust = num(at(b, "customer_id"));
+            need(db.row("SELECT 1 AS x FROM customers WHERE id = $1::bigint", p![cust]).await?.is_some(), "Müştəri tapılmadı")?;
+            db.exec("INSERT INTO payments (client_uuid, customer_id, collected_by, amount, method, note)
+                     VALUES ($1::uuid,$2::bigint,$3::uuid,$4::numeric,$5,$6) ON CONFLICT (client_uuid) DO NOTHING",
+                p![s(cu).filter(|_| truthy(cu)), cust, uid, amount, if at(b, "method") == "transfer" { "transfer" } else { "cash" }, opt_text(at(b, "note"))]).await?;
+            json!({})
+        }
+        "GET /api/debts" => {
+            let zone = zone_scope(u, c.q("zone"));
+            let wh = "c.active AND b.debt > 0 AND ($1::int IS NULL OR c.zone_id = $1::int)";
+            let sum = db.row(&format!("SELECT COALESCE(sum(b.debt), 0) AS total, count(*)::int AS count FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE {wh}"), p![zone.clone()]).await?;
+            let rows = db.rows(&format!(
+                "SELECT c.id, c.name, c.phone, c.zone_id, c.last_order_at, b.debt FROM customers c JOIN customer_balance b ON b.customer_id = c.id
+                 WHERE {wh} ORDER BY b.debt DESC LIMIT 200"), p![zone]).await?;
+            merge(sum, vec![("rows", rows.into())])
+        }
+
+        // Kassa və xərclər
+        "GET /api/cash" => {
+            let sid = if u["role"] == "super" && is_uuid_s(c.q("staff")) { Some(c.q("staff").to_string()) } else { uid };
+            let sum = db.row(
+                "SELECT (SELECT COALESCE(sum(amount), 0) FROM payments WHERE collected_by = $1::uuid AND method = 'cash')
+                      - (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE staff_id = $1::uuid) AS balance,
+                   (SELECT COALESCE(sum(amount), 0) FROM payments WHERE collected_by = $1::uuid AND paid_at::date = current_date) AS collected_today,
+                   (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE staff_id = $1::uuid AND spent_at::date = current_date AND category <> 'təhvil') AS spent_today", p![sid.clone()]).await?;
+            let moves = db.rows(
+                "SELECT * FROM (
+                   SELECT 'in' AS kind, c.name AS title, p.method AS sub, p.amount, p.paid_at AS at FROM payments p JOIN customers c ON c.id = p.customer_id WHERE p.collected_by = $1::uuid
+                   UNION ALL
+                   SELECT 'out', e.category, COALESCE(e.note, ''), e.amount, e.spent_at FROM expenses e WHERE e.staff_id = $1::uuid
+                 ) m ORDER BY at DESC LIMIT 60", p![sid]).await?;
+            merge(sum, vec![("moves", moves.into())])
+        }
+        "POST /api/expenses" => {
+            let (amount, category, cu) = (money(at(b, "amount")), trimmed(at(b, "category")), at(b, "client_uuid"));
+            need(amount > 0.0, "Məbləğ səhvdir")?;
+            need(!category.is_empty(), "Kateqoriya seçilməyib")?;
+            need(!truthy(cu) || is_uuid(cu), "client_uuid səhvdir")?;
+            db.exec("INSERT INTO expenses (client_uuid, staff_id, category, amount, note) VALUES ($1::uuid,$2::uuid,$3,$4::numeric,$5) ON CONFLICT (client_uuid) DO NOTHING",
+                p![s(cu).filter(|_| truthy(cu)), uid, category, amount, opt_text(at(b, "note"))]).await?;
+            json!({})
+        }
+
+        // Zəng mərkəzi
+        "GET /api/calls/next" => {
+            let st = settings(db).await?;
+            // ponytail: iki satıcı eyni anda eyni müştərini ala bilər; lazım olsa "kilid" sütunu əlavə edilər.
+            let customer = db.row(
+                "SELECT c.id, c.name, c.phone, c.address, c.zone_id, c.canister_count, c.last_order_at, b.debt
+                 FROM customers c JOIN customer_balance b ON b.customer_id = c.id
+                 WHERE c.active AND COALESCE(c.phone, '') <> ''
+                   AND (c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => $1::int))
+                   AND NOT EXISTS (SELECT 1 FROM calls k WHERE k.customer_id = c.id AND k.created_at > now() - interval '14 days')
+                 ORDER BY c.last_order_at ASC NULLS LAST, c.id LIMIT 1 OFFSET $2::int", p![or(num(at(&st, "inactive_days")), 90.0), or(num_s(c.q("skip")), 0.0)]).await?;
+            let n = db.row("SELECT count(*)::int AS n FROM calls WHERE staff_id = $1::uuid AND created_at::date = current_date", p![uid]).await?.map(|r| r["n"].clone());
+            json!({ "customer": customer, "today": n, "limit": jn(or(num(at(&st, "daily_call_limit")), 30.0)) })
+        }
+        "POST /api/calls" => {
+            let cust = num(at(b, "customer_id"));
+            need(db.row("SELECT 1 AS x FROM customers WHERE id = $1::bigint", p![cust]).await?.is_some(), "Müştəri tapılmadı")?;
+            db.exec("INSERT INTO calls (customer_id, staff_id, talked, result, note) VALUES ($1::bigint,$2::uuid,$3::bool,$4,$5)",
+                p![cust, uid, truthy(at(b, "talked")), opt_text(at(b, "result")), opt_text(at(b, "note"))]).await?;
+            json!({})
+        }
+
+        // İcmal və hesabatlar
+        "GET /api/dashboard" => {
+            let sum = db.row(
+                "SELECT (SELECT count(*)::int FROM orders WHERE plan_date = current_date AND status <> 'cancelled') AS orders,
+                   (SELECT count(*)::int FROM orders WHERE plan_date = current_date AND status = 'completed') AS completed,
+                   (SELECT COALESCE(sum(amount), 0) FROM payments WHERE paid_at::date = current_date) AS revenue,
+                   (SELECT COALESCE(sum(debt), 0) FROM customer_balance WHERE debt > 0) AS debt", p![]).await?;
+            let week = db.rows(
+                "SELECT d::date AS day, COALESCE(sum(o.total_amount), 0) AS sales
+                 FROM generate_series(current_date - 6, current_date, interval '1 day') d
+                 LEFT JOIN orders o ON o.plan_date = d::date AND o.status = 'completed' GROUP BY d ORDER BY d", p![]).await?;
+            let drivers = db.rows(
+                "SELECT s.id, s.name, s.zone_id, count(o.id)::int AS total, count(o.id) FILTER (WHERE o.status = 'completed')::int AS done
+                 FROM staff s LEFT JOIN orders o ON o.driver_id = s.id AND o.plan_date = current_date AND o.status <> 'cancelled'
+                 WHERE s.role = 'driver' AND s.active GROUP BY s.id ORDER BY s.name", p![]).await?;
+            merge(sum, vec![("week", week.into()), ("drivers", drivers.into())])
+        }
+        "GET /api/reports" => {
+            let days = match c.q("period") { "day" => 0, "week" => 6, "month" => 29, "year" => 364, _ => 6 };
+            let range = format!("o.status = 'completed' AND o.plan_date BETWEEN current_date - {days} AND current_date");
+            if c.q("format") == "csv" {
+                let rows = db.rows(&format!(
+                    "SELECT o.id, o.plan_date, c.name, c.phone, COALESCE(s.name, '') AS driver, COALESCE(z.name, '') AS zone, o.total_amount
+                     FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN staff s ON s.id = o.driver_id LEFT JOIN zones z ON z.id = o.zone_id
+                     WHERE {range} ORDER BY o.plan_date, o.id"), p![]).await?;
+                let line = |r: &Value| r.as_object().map(|o| o.values().map(|v| format!("\"{}\"", s(v).unwrap_or_default().replace('"', "\"\""))).collect::<Vec<_>>().join(";")).unwrap_or_default();
+                let mut lines = vec!["Sifariş;Tarix;Müştəri;Telefon;Sürücü;Zona;Məbləğ".to_string()];
+                lines.extend(rows.iter().map(line));
+                return Ok(json!({ "csv": format!("\u{feff}{}", lines.join("\r\n")) }));
+            }
+            let sum = db.row(&format!(
+                "SELECT (SELECT COALESCE(sum(total_amount), 0) FROM orders o WHERE {range}) AS sales,
+                   (SELECT count(*)::int FROM orders o WHERE {range}) AS orders,
+                   (SELECT COALESCE(sum(amount), 0) FROM payments WHERE paid_at::date >= current_date - {days}) AS collected,
+                   (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE spent_at::date >= current_date - {days} AND category <> 'təhvil') AS expenses"), p![]).await?;
+            let series = db.rows(&format!(
+                "SELECT d::date AS day, COALESCE(sum(o.total_amount), 0) AS sales
+                 FROM generate_series(current_date - {}, current_date, interval '1 day') d
+                 LEFT JOIN orders o ON o.plan_date = d::date AND o.status = 'completed' GROUP BY d ORDER BY d", days.min(29)), p![]).await?;
+            let by_driver = db.rows(&format!("SELECT COALESCE(s.name, 'Təyin edilməyib') AS name, count(*)::int AS orders, sum(o.total_amount) AS sales
+                 FROM orders o LEFT JOIN staff s ON s.id = o.driver_id WHERE {range} GROUP BY 1 ORDER BY 3 DESC"), p![]).await?;
+            let by_zone = db.rows(&format!("SELECT COALESCE(z.name, 'Zonasız') AS name, count(*)::int AS orders, sum(o.total_amount) AS sales
+                 FROM orders o LEFT JOIN zones z ON z.id = o.zone_id WHERE {range} GROUP BY 1 ORDER BY 3 DESC"), p![]).await?;
+            let by_product = db.rows(&format!("SELECT p.name, sum(i.qty)::int AS orders, sum(i.qty * i.unit_price) AS sales
+                 FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id WHERE {range} GROUP BY 1 ORDER BY 3 DESC"), p![]).await?;
+            merge(sum, vec![("series", series.into()), ("byDriver", by_driver.into()), ("byZone", by_zone.into()), ("byProduct", by_product.into())])
+        }
+
+        // GPS
+        "GET /api/gps" => {
+            // ponytail: Wialon sorğuları bir kilid altında növbə ilə gedir (mesaj yükləyicisi sessiyada təkdir); çox maşında ayrı sessiyalar
+            let mut g = app.gps.lock().await;
+            if !g.configured() { return Ok(json!({ "configured": false, "units": [] })); }
+            let units = units_for(&mut g, db, u).await?;
+            json!({ "configured": true, "units": units, "tiles": g.tiles(), "now": now_ms() / 1000 })
+        }
+        "GET /api/gps/day" => {
+            let mut g = app.gps.lock().await;
+            if !g.configured() { return err(400, "Wialon qurulmayıb"); }
+            let Some(unit) = units_for(&mut g, db, u).await?.into_iter().find(|x| x["id"] == c.q("unit")) else { return err(404, "Maşın tapılmadı"); };
+            let date = if is_date_s(c.q("date")) { c.q("date").to_string() } else { crate::db::today_baku() };
+            let day = g.day(&unit, &date).await?;
+            json!({ "unit": unit, "date": date, "day": day, "tiles": g.tiles(), "now": now_ms() / 1000 })
+        }
+
+        "GET /api/rtc/poll" => rtc_poll(app, c).await,
+        "POST /api/rtc/signal" => {
+            const TYPES: [&str; 9] = ["invite", "ringing", "accept", "decline", "busy", "offer", "answer", "ice", "end"];
+            let (to, kind, call, data) = (at(b, "to"), at(b, "type").as_str().unwrap_or(""), at(b, "call"), b.get("data"));
+            if !TYPES.contains(&kind) || !is_uuid_strict(call) || !is_uuid_strict(to) || to == &u["id"] { return err(400, "Siqnal səhvdir"); }
+            if data.map(|d| d.to_string().len()).unwrap_or(4) > 20000 { return err(400, "Siqnal çox böyükdür"); }
+            let (to, call) = (text(to), s(call));
+            if db.row("SELECT 1 AS x FROM staff WHERE id = $1::uuid AND active", p![&to]).await?.is_none() { return err(404, "İşçi tapılmadı"); }
+            if kind == "invite" {
+                db.exec("INSERT INTO staff_calls (id, from_id, to_id, video) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::bool) ON CONFLICT DO NOTHING",
+                    p![call.clone(), uid.clone(), &to, data.is_some_and(|d| truthy(at(d, "video")))]).await?;
+            }
+            // Tarixçə yalnız zəngin iştirakçıları tərəfindən yenilənir
+            let mine = "id = $1::uuid AND $2::uuid IN (from_id, to_id)";
+            match kind {
+                "accept" => { db.exec(&format!("UPDATE staff_calls SET status = 'answered', answered_at = now() WHERE {mine} AND answered_at IS NULL"), p![call, uid]).await?; }
+                "decline" | "busy" => { db.exec(&format!("UPDATE staff_calls SET status = $3, ended_at = now() WHERE {mine} AND answered_at IS NULL"), p![call, uid, if kind == "busy" { "busy" } else { "declined" }]).await?; }
+                "end" => { db.exec(&format!("UPDATE staff_calls SET ended_at = now() WHERE {mine} AND ended_at IS NULL"), p![call, uid]).await?; }
+                _ => {}
+            }
+            let online = app.rtc_online(&to);
+            if online || kind != "invite" {
+                let mut ev = vec![("from", u["id"].clone()), ("name", u["name"].clone()), ("type", json!(kind)), ("call", at(b, "call").clone())];
+                if let Some(d) = data { ev.push(("data", d.clone())); }
+                ev.push(("at", json!(now_ms())));
+                let (ev, mut m) = (obj(ev), app.rtc.lock().unwrap());
+                for id in [to.clone(), format!("{to}|bg")] {
+                    let p = m.entry(id).or_default();
+                    p.queue.push(ev.clone());
+                    p.notify.notify_waiters();
+                    if p.queue.len() > 300 { p.queue.drain(..100); }
+                }
+            }
+            json!({ "online": online })
+        }
+        // ICE serverləri. TURN_URLS və TURN_SECRET verilibsə (coturn, use-auth-secret) 12 saatlıq müvəqqəti TURN parolu qaytarılır.
+        "GET /api/rtc/ice" => {
+            let mut ice = vec![json!({ "urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] })];
+            if !app.turn_urls.is_empty() && !app.turn_secret.is_empty() {
+                use hmac::Mac;
+                let username = format!("{}:{}", now_ms() / 1000 + 12 * 3600, text(&u["id"]));
+                let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(app.turn_secret.as_bytes()).unwrap();
+                mac.update(username.as_bytes());
+                let credential = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, mac.finalize().into_bytes());
+                ice.push(json!({ "urls": app.turn_urls, "username": username, "credential": credential }));
+            }
+            json!({ "iceServers": ice })
+        }
+        "GET /api/rtc/peers" => {
+            let mut peers = db.rows("SELECT id, name, role, phone FROM staff WHERE active AND id <> $1::uuid ORDER BY name", p![uid.clone()]).await?;
+            for p in peers.iter_mut() { p["online"] = json!(app.rtc_online(p["id"].as_str().unwrap_or(""))); }
+            let history = db.rows(
+                "SELECT c.id, c.video, c.status, c.created_at, c.from_id = $1::uuid AS outgoing,
+                        CASE WHEN c.from_id = $1::uuid THEN c.to_id ELSE c.from_id END AS peer_id, s.name AS peer_name,
+                        COALESCE(extract(epoch FROM c.ended_at - c.answered_at), 0)::int AS seconds
+                 FROM staff_calls c JOIN staff s ON s.id = CASE WHEN c.from_id = $1::uuid THEN c.to_id ELSE c.from_id END
+                 WHERE $1::uuid IN (c.from_id, c.to_id) ORDER BY c.created_at DESC LIMIT 40", p![uid]).await?;
+            json!({ "peers": peers, "history": history })
+        }
+
+        "GET /api/notifications" => {
+            let all = can(u, "orders");
+            let orders = if all || can(u, "deliver") { db.rows(
+                "SELECT o.id, c.name, o.created_at
+                 FROM orders o JOIN customers c ON c.id = o.customer_id
+                 WHERE o.status <> 'cancelled' AND o.created_at >= now() - interval '14 days'
+                   AND ($1::uuid IS NULL OR o.driver_id = $1::uuid)
+                 ORDER BY o.created_at DESC, o.id DESC LIMIT 20", p![if all { None } else { uid.clone() }]).await? } else { vec![] };
+            let missed = db.rows(
+                "SELECT c.id, c.video, c.created_at, s.name
+                 FROM staff_calls c JOIN staff s ON s.id = c.from_id
+                 WHERE c.to_id = $1::uuid AND c.status = 'missed' AND c.created_at >= now() - interval '14 days'
+                   AND (c.ended_at IS NOT NULL OR c.created_at < now() - interval '90 seconds')
+                 ORDER BY c.created_at DESC LIMIT 20", p![uid]).await?;
+            let mut items: Vec<Value> = orders.iter().map(|o| { let id = s(&o["id"]).unwrap_or_default();
+                json!({ "key": format!("order:{id}"), "kind": "order", "id": o["id"], "label": format!("Sifariş №{id}"), "detail": o["name"], "at": o["created_at"] }) }).collect();
+            items.extend(missed.iter().map(|m| json!({ "key": format!("missed:{}", text(&m["id"])), "kind": "missed",
+                "label": if truthy(&m["video"]) { "Buraxılmış görüntülü zəng" } else { "Buraxılmış səsli zəng" }, "detail": m["name"], "at": m["created_at"] })));
+            items.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+            items.truncate(25);
+            json!({ "items": items, "release": app.latest_release() })
+        }
+
+        // İdarəetmə (yalnız super admin)
+        "GET /api/staff" => db.rows("SELECT id, name, login, role, permissions, phone, zone_id, wialon_unit_id, active FROM staff ORDER BY active DESC, role, name", p![]).await?.into(),
+        "POST /api/staff" => {
+            let f = staff_fields(b)?;
+            let pw = text(at(b, "password"));
+            need(pw.chars().count() >= 6, "Parol ən azı 6 simvol olmalıdır")?;
+            let (salt, hash) = new_pass(&pw);
+            db.try_rows("INSERT INTO staff (name, login, pass_hash, pass_salt, role, permissions, phone, zone_id, wialon_unit_id, active)
+                         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::int,$9,$10::bool) RETURNING id",
+                p![f.name, f.login, hash, salt, f.role, f.perms, f.phone, f.zone, f.unit, f.active]).await.map_err(|e| crate::db::dup(e, "Bu login artıq var"))?.into_iter().next().unwrap_or(Value::Null)
+        }
+        "PUT /api/staff/:id" => {
+            let f = staff_fields(b)?;
+            if u["id"] == c.id.as_str() { need(f.role == "super" && f.active, "Öz rolunuzu və ya aktivliyinizi dəyişə bilməzsiniz")?; }
+            let active = f.active;
+            db.try_exec("UPDATE staff SET name=$1, login=$2, role=$3, permissions=$4::jsonb, phone=$5, zone_id=$6::int, wialon_unit_id=$7, active=$8::bool WHERE id=$9::uuid",
+                p![f.name, f.login, f.role, f.perms, f.phone, f.zone, f.unit, f.active, &c.id]).await.map_err(|e| crate::db::dup(e, "Bu login artıq var"))?;
+            if truthy(at(b, "password")) {
+                let pw = text(at(b, "password"));
+                need(pw.chars().count() >= 6, "Parol ən azı 6 simvol olmalıdır")?;
+                let (salt, hash) = new_pass(&pw);
+                db.exec("UPDATE staff SET pass_hash=$1, pass_salt=$2 WHERE id=$3::uuid", p![hash, salt, &c.id]).await?;
+                db.exec("DELETE FROM sessions WHERE staff_id = $1::uuid AND staff_id <> $2::uuid", p![&c.id, uid]).await?; // parol dəyişdi → köhnə girişlər bağlanır
+            }
+            if !active { db.exec("DELETE FROM sessions WHERE staff_id = $1::uuid", p![&c.id]).await?; }
+            json!({})
+        }
+        "POST /api/zones" => {
+            let name = trimmed(at(b, "name"));
+            need(!name.is_empty(), "Ad boş ola bilməz")?;
+            db.row("INSERT INTO zones (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET active = true RETURNING id", p![name]).await?.unwrap_or(Value::Null)
+        }
+        "PUT /api/zones/:id" => {
+            let name = trimmed(at(b, "name"));
+            need(!name.is_empty(), "Ad boş ola bilməz")?;
+            db.exec("UPDATE zones SET name=$1, active=$2::bool WHERE id=$3::int", p![name, at(b, "active") != &json!(false), &c.id]).await?;
+            json!({})
+        }
+        "POST /api/products" => db.row("INSERT INTO products (name, price, is_canister, active) VALUES ($1,$2::numeric,$3::bool,$4::bool) RETURNING id", product_fields(b)?).await?.unwrap_or(Value::Null),
+        "PUT /api/products/:id" => {
+            let mut f = product_fields(b)?;
+            f.push(Some(c.id.clone()));
+            db.exec("UPDATE products SET name=$1, price=$2::numeric, is_canister=$3::bool, active=$4::bool WHERE id=$5::int", f).await?;
+            json!({})
+        }
+        "PUT /api/settings" => {
+            for k in ["canister_price", "daily_call_limit", "inactive_days"] {
+                let Some(raw) = b.get(k) else { continue; };
+                let v = parse_float(raw);
+                need(v >= 0.0 && v < 100000.0, "Dəyər səhvdir")?;
+                db.exec("INSERT INTO settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = $2::jsonb", p![k, v]).await?;
+            }
+            json!({})
+        }
+
+        // Tətbiq yeniləməsi
+        "GET /api/app/version" => app.latest_release(),
+        _ => return err(404, "Tapılmadı"),
+    })
+}
+
+// ── Əmrlər: --init (sxem + ilkin məlumat), --create-admin, --set-password, --set-admin, --rezone, --migrate-customers ──
+pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
+    let mut db = Db::Pool(pool.clone());
+    let e = |x: E| x.msg;
+    let stdin = || std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+    match args[1].as_str() {
+        "--init" => {
+            sqlx::raw_sql(include_str!("../schema.sql")).execute(pool).await.map_err(|x| x.to_string())?;
+            for z in ["Binəqədi", "Nərimanov", "Nəsimi", "Nizami", "Sabunçu", "Səbail", "Suraxanı", "Xətai", "Xəzər", "Yasamal", "Qaradağ", "Abşeron", "Xırdalan", "Sumqayıt"] {
+                db.exec("INSERT INTO zones (name) VALUES ($1) ON CONFLICT DO NOTHING", p![z]).await.map_err(e)?;
+            }
+            db.exec("INSERT INTO products (name, price) VALUES ('Su 19 lt', 7) ON CONFLICT DO NOTHING", p![]).await.map_err(e)?;
+            println!("init ok");
+        }
+        "--rezone" => { // zonasız müştərilərə ünvandan zona tap
+            let mut n = 0;
+            for c in db.rows("SELECT id, address FROM customers WHERE zone_id IS NULL", p![]).await.map_err(e)? {
+                if let Some(z) = detect_zone(&mut db, c["address"].as_str().unwrap_or("")).await.map_err(e)? {
+                    db.exec("UPDATE customers SET zone_id = $1::int WHERE id = $2::bigint", p![z, s(&c["id"])]).await.map_err(e)?;
+                    n += 1;
+                }
+            }
+            println!("zona tapıldı: {n}");
+        }
+        "--set-password" => { // parol stdin-dən oxunur: set-password.sh <login>
+            let (input, login) = (stdin(), args.get(2).cloned().unwrap_or_default());
+            let password = input.strip_suffix('\n').map(|x| x.strip_suffix('\r').unwrap_or(x)).unwrap_or(&input);
+            if password.chars().count() < 6 { return Err("Parol ən azı 6 simvol olmalıdır".into()); }
+            let (salt, hash) = new_pass(password);
+            let Some(r) = db.row("UPDATE staff SET pass_hash = $1, pass_salt = $2 WHERE lower(login) = lower($3) RETURNING id", p![hash, salt, &login]).await.map_err(e)? else { return Err(format!("Belə login yoxdur: {login}")); };
+            db.exec("DELETE FROM sessions WHERE staff_id = $1::uuid", p![s(&r["id"])]).await.map_err(e)?;
+            println!("Parol dəyişdirildi: {login}");
+        }
+        "--set-admin" => { // stdin: 1-ci sətir yeni login, 2-ci sətir yeni parol → ilk super adminə yazılır
+            let input = stdin();
+            let mut lines = input.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+            let (login, password) = (lines.next().unwrap_or("").trim(), lines.next().unwrap_or(""));
+            if login.is_empty() || password.chars().count() < 6 { return Err("Login boş ola bilməz, parol ən azı 6 simvol olmalıdır".into()); }
+            let (salt, hash) = new_pass(password);
+            let Some(r) = db.row("UPDATE staff SET login = $1, pass_hash = $2, pass_salt = $3, active = true
+                                  WHERE id = (SELECT id FROM staff WHERE role = 'super' ORDER BY created_at LIMIT 1) RETURNING id", p![login, hash, salt]).await.map_err(e)? else { return Err("Super admin yoxdur (--create-admin)".into()); };
+            db.exec("DELETE FROM sessions WHERE staff_id = $1::uuid", p![s(&r["id"])]).await.map_err(e)?;
+            println!("Super admin yeniləndi: {login}");
+        }
+        "--create-admin" => {
+            let password = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, random_bytes::<9>());
+            let (salt, hash) = new_pass(&password);
+            db.exec("INSERT INTO staff (name, login, pass_hash, pass_salt, role) VALUES ('Super admin', 'admin', $1, $2, 'super')
+                     ON CONFLICT (login) DO UPDATE SET pass_hash = $1, pass_salt = $2, active = true", p![hash, salt]).await.map_err(e)?;
+            println!("login: admin\nparol: {password}");
+        }
+        // Köhnə xanliqlar customers.json → customers cədvəli. Təkrar işlədilə bilər (yalnız yeni müştəriləri əlavə edir).
+        "--migrate-customers" => {
+            let file = args.get(2).ok_or("İstifadə: --migrate-customers <customers.json>")?;
+            let data: Value = serde_json::from_str(&std::fs::read_to_string(file).map_err(|x| x.to_string())?).map_err(|x| x.to_string())?;
+            let src = data["customers"].as_array().cloned().unwrap_or_default();
+            let zones: Vec<(i64, String)> = db.rows("SELECT id, name FROM zones", p![]).await.map_err(e)?.iter().map(|z| (z["id"].as_i64().unwrap_or(0), text(&z["name"]))).collect();
+            let debt_of = |c: &Value| or(parse_float(at(c, "debt")), 0.0);
+            let (mut added, mut zoned) = (0, 0);
+            for c in &src {
+                let (id, zone) = (text(at(c, "id")), crate::zones::match_zone(&text(at(c, "address")), &zones));
+                // id = E-sistem nömrəsi saxlanılır (sürücülər müştərini bu nömrə ilə tanıyır)
+                let n = db.exec(
+                    "INSERT INTO customers (id, source_id, name, phone, address, address_url, note, zone_id, canister_count, opening_debt, last_order_at, created_at)
+                     VALUES ($1::bigint,$1::bigint,$2,$3,$4,$5,$6,$7::int,$8::int,$9::numeric,$10::timestamptz,COALESCE($11::timestamptz, now())) ON CONFLICT DO NOTHING",
+                    p![&id, Some(text(at(c, "name"))).filter(|n| !n.is_empty()).unwrap_or(format!("Müştəri {id}")), text(at(c, "phone")), text(at(c, "address")), text(at(c, "address_url")), text(at(c, "note")),
+                       zone, parse_int(at(c, "canister_count")).unwrap_or(0).max(0), debt_of(c), opt_text(at(c, "updated_at")), opt_text(at(c, "created_at"))]).await.map_err(e)?;
+                if n > 0 { added += 1; if zone.is_some() { zoned += 1; } }
+            }
+            db.exec("SELECT setval('customers_id_seq', (SELECT COALESCE(max(id), 1) FROM customers))", p![]).await.map_err(e)?;
+            let t = db.row("SELECT count(*)::int AS n, COALESCE(sum(opening_debt), 0)::float AS d FROM customers", p![]).await.map_err(e)?.unwrap_or(Value::Null);
+            println!("mənbə: {} müştəri, borc cəmi {:.2}", src.len(), src.iter().map(debt_of).sum::<f64>());
+            println!("əlavə edildi: {added} (zona tapıldı: {zoned}), bazada: {} müştəri, borc cəmi {:.2}", t["n"], num(&t["d"]));
+        }
+        other => return Err(format!("Naməlum əmr: {other}")),
+    }
+    Ok(())
+}

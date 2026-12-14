@@ -1,2 +1,2 @@
-// pm2: sirlər .env faylından oxunur (Node --env-file), pm2 mühitinə yazılmır.
-module.exports = { apps: [{ name: 'xanliqlar-app', script: 'server.js', cwd: __dirname, node_args: '--env-file=.env', env: { TZ: 'Asia/Baku', NODE_ENV: 'production' } }] };
+// pm2: server tək icra faylıdır (Rust). Sirləri özü iş qovluğundakı .env faylından oxuyur, pm2 mühitinə yazılmır.
+module.exports = { apps: [{ name: 'xanliqlar-app', script: './xanliqlar-server', interpreter: 'none', cwd: __dirname }] };

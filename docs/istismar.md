@@ -8,7 +8,7 @@
 ## Server (`ssh pos`)
 | Nə | Harada |
 |---|---|
-| Kod | `/var/www/xanliqlar-app` (pm2 prosesi `xanliqlar-app`, port 127.0.0.1:3045) |
+| Server | `/var/www/xanliqlar-app/xanliqlar-server` — Rust-da yazılmış tək icra faylı (pm2 prosesi `xanliqlar-app`, port 127.0.0.1:3045); yanında `public/` (sayt) və `releases/` |
 | Sirlər | `/var/www/xanliqlar-app/.env` (baza parolu, Wialon tokeni) — yalnız root |
 | İlk super admin girişi | `/root/xanliqlar-app-admin.txt` — daxil olub parolu dəyişin, sonra faylı silin |
 | Baza | PostgreSQL `xanliqlar` (istifadəçi `xanliqlar_app`) |
@@ -23,7 +23,12 @@ Bərpa: `zcat /var/backups/xanliqlar/xanliqlar-TARİX.sql.gz | sudo -u postgres 
 Hər sürücünün "Wialon maşın adı və ya ID" sahəsi İşçilər bölməsində doldurulur.
 
 ## Kod yeniləməsi
-`rsync -a --exclude node_modules --exclude .env --exclude releases backend/ pos:/var/www/xanliqlar-app/` → `ssh pos pm2 restart xanliqlar-app`.
+Server Rust-dadır (14.12.2026-dan; əvvəl Node.js idi): mənbə `backend/src/`, baza eyni PostgreSQL, API dəyişməyib. VPS-də kompilyator yoxdur — öz kompüterdə yığılır, serverə tək fayl köçürülür:
+1. `backend/build.sh` — daxili yoxlamaları işlədir və `backend/xanliqlar-server` faylını yığır (statik; heç nə quraşdırmaq lazım deyil).
+2. `rsync -a --exclude target --exclude src --exclude .env --exclude releases backend/ pos:/var/www/xanliqlar-app/` → `ssh pos pm2 restart xanliqlar-app`.
+
+Yalnız sayt (`backend/public/`) dəyişibsə 1-ci addım lazım deyil, amma `pm2 restart` lazımdır (fayl versiyası başlanğıcda hesablanır).
+Geri qayıtmaq: köhnə Node.js serveri `/var/backups/xanliqlar/node-server-pre-rust.tgz` arxivindədir (parollar və girişlər hər iki serverdə eynidir).
 - **Server və sayt** (brauzerdə açılan panel) dərhal yenilənir.
 - **Android tətbiqi (1.1.0-dan):** interfeys APK-nın içindədir, saytdan yüklənmir. Ekran dəyişikliyi telefonlara yalnız yeni APK versiyası ilə çatır; server yalnız məlumat (API) üçündür.
 
@@ -61,10 +66,10 @@ Tətbiqin `.env` faylında `TURN_URLS` və `TURN_SECRET` var; `TURN_SECRET` cotu
 Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 
 ## Yoxlamalar
-- `node backend/zones.js` — zona tapma özünü-yoxlaması.
+- `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
 - `android/maestro/` — emulyatorda uçdan-uca axınlar (sınaq quruluşu + sınaq serveri): `maestro test -e LOGIN=… -e PW=… -e LOGIN2=… -e PW2=… -e BASE=http://127.0.0.1:3046 android/maestro`. 03–07: internetsiz ilk açılış, oflayn sifariş və sinxron, hesab dəyişmə, toqquşma, real vaxt, bağlı tətbiqdə gələn zəng. Əvvəlcə: `adb shell dumpsys deviceidle whitelist +az.xanliqlar.app` və `adb shell appops set az.xanliqlar.app USE_FULL_SCREEN_INTENT allow` (sistem pəncərələri axını kəsməsin).
 
 ## Müştəri köçürməsi
-`node --env-file=.env migrate-customers.js /var/www/xanliqlar/data/customers.json` — təkrar işlədilə bilər, yalnız yeni müştəriləri əlavə edir.
+`./xanliqlar-server --migrate-customers /var/www/xanliqlar/data/customers.json` — təkrar işlədilə bilər, yalnız yeni müştəriləri əlavə edir.
 13.12.2026: 3028 müştəri, borc cəmi 48 392.00 ₼ (mənbə ilə eyni). Sifariş/ödəniş tarixçəsi E-sistemdədir — rəsmi export gələndə köçürüləcək.

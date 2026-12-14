@@ -3,4 +3,4 @@
 cd "$(dirname "$0")"
 read -rp "Yeni login: " L
 read -rsp "Yeni parol: " P; echo
-printf '%s\n%s' "$L" "$P" | node --env-file=.env server.js --set-admin && rm -f /root/xanliqlar-app-admin.txt
+printf '%s\n%s' "$L" "$P" | ./xanliqlar-server --set-admin && rm -f /root/xanliqlar-app-admin.txt

@@ -5,3 +5,7 @@
 app-release.apk
 # real müştəri məlumatı olan ekran görüntüləri
 design/redesign-1.0.7/
+
+# Rust yığım qovluğu və yığılmış server faylı
+backend/target/
+backend/xanliqlar-server
