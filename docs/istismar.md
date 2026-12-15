@@ -102,6 +102,11 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - **Boş bidon qəbulu:** anbardar sürücünün təhvil verdiyi sayı yazır. Cədvəl hər sürücü üçün müştərilərdən götürdüyünü (çatdırmada yazılan "qaytarılan bidon"), anbara verdiyini və fərqi göstərir (bu gün / 7 gün / 30 gün).
 - Anbar yalnız onlayn işləyir (oflayn növbə yoxdur).
 
+## Müştərinin bir neçə ünvanı (1.4.0)
+- Müştəri bir qeyddir: əsas ünvan `customers.address` və s. sütunlarda, əlavə ünvanlar `customers.addresses` (jsonb: ünvan, keçid, zona; ən çox 10). Zona hər ünvandan avtomatik tapılır.
+- Sifariş yaradanda müştərinin ünvanları siyahı kimi çıxır, seçilən ünvan sifarişdə `orders.address/address_url` kimi donur (müştərinin ünvanı sonra dəyişsə də sifariş qalır). Seçim zonanı da dəyişir; sürücüyə həmin ünvan və Waze keçidi görünür.
+- Sifarişin ünvanı yaradılandan sonra dəyişdirilmir (səhv olsa sifarişi silib yenidən yaradın).
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

@@ -139,13 +139,26 @@ async fn body_zone(db: &mut Db, b: &Value, address: &str) -> R<P> {
 
 const ORDER_SELECT: &str = "
   SELECT o.id, o.customer_id, o.driver_id, o.zone_id, o.plan_date, o.status, o.total_amount, o.note, o.completed_at, o.pickup, o.returned,
-    c.name AS customer_name, c.phone, c.address, c.address_url, c.canister_count, b.debt, s.name AS driver_name,
+    c.name AS customer_name, c.phone, COALESCE(o.address, c.address) AS address, CASE WHEN o.address IS NULL THEN c.address_url ELSE o.address_url END AS address_url, c.canister_count, b.debt, s.name AS driver_name,
     (SELECT json_agg(json_build_object('product_id', i.product_id, 'name', p.name, 'qty', i.qty, 'unit_price', i.unit_price, 'is_canister', p.is_canister))
        FROM order_items i JOIN products p ON p.id = i.product_id WHERE i.order_id = o.id) AS items,
     (SELECT COALESCE(sum(amount), 0) FROM payments WHERE order_id = o.id) AS paid,
     (SELECT string_agg(DISTINCT st.name, ', ') FROM payments pp JOIN staff st ON st.id = pp.collected_by WHERE pp.order_id = o.id) AS paid_by
   FROM orders o JOIN customers c ON c.id = o.customer_id
   JOIN customer_balance b ON b.customer_id = c.id LEFT JOIN staff s ON s.id = o.driver_id";
+
+/// Əlavə ünvanlar: [{address, address_url, zone_id}]. Boş ünvan atılır, zona ünvandan tapılır. Açar yoxdursa None (köhnə sorğu mövcudu saxlayır).
+async fn extra_addrs(db: &mut Db, b: &Value) -> R<P> {
+    let Some(list) = b.get("addresses").and_then(Value::as_array) else { return Ok(None); };
+    let mut out = vec![];
+    for a in list.iter().take(10) {
+        let address = trimmed(at(a, "address"));
+        if address.is_empty() { continue; }
+        let zone = detect_zone(db, &address).await?;
+        out.push(json!({ "address": address, "address_url": first_url(&text(at(a, "address_url"))), "zone_id": zone }));
+    }
+    Ok(Some(Value::Array(out).to_string()))
+}
 
 struct Customer { name: String, phone: String, address: String, address_url: String, note: String, canisters: i64 }
 fn customer_fields(b: &Value) -> R<Customer> {
@@ -276,7 +289,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let days = fmt(or(num(at(&settings(db).await?, "inactive_days")), 90.0));
             let inactive = format!("(c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => {days}))");
             let rows = db.rows(&format!(
-                "SELECT c.id, c.name, c.phone, c.address, c.zone_id, c.canister_count, c.last_order_at, b.debt, {PRICES}
+                "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.addresses, c.zone_id, c.canister_count, c.last_order_at, b.debt, {PRICES}
                  FROM customers c JOIN customer_balance b ON b.customer_id = c.id
                  WHERE c.active AND ($1 = '' OR c.name ILIKE $2 OR c.phone ILIKE $6 OR c.id::text = $1)
                    AND ($3::int[] IS NULL OR c.zone_id = ANY($3::int[])) AND {m7}
@@ -301,9 +314,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let (f, debt) = (customer_fields(b)?, money_or0(at(b, "opening_debt")));
             need(!debt.is_nan(), "Borc məbləği səhvdir")?;
             let zone = body_zone(db, b, &f.address).await?;
-            db.row("INSERT INTO customers (name, phone, address, address_url, note, canister_count, zone_id, opening_debt)
-                    VALUES ($1,$2,$3,$4,$5,$6::int,$7::int,$8::numeric) RETURNING id, zone_id",
-                p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, debt]).await?.unwrap_or(Value::Null)
+            let extra = extra_addrs(db, b).await?;
+            db.row("INSERT INTO customers (name, phone, address, address_url, note, canister_count, zone_id, opening_debt, addresses)
+                    VALUES ($1,$2,$3,$4,$5,$6::int,$7::int,$8::numeric,COALESCE($9::jsonb, '[]')) RETURNING id, zone_id",
+                p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, debt, extra]).await?.unwrap_or(Value::Null)
         }
         "PUT /api/customers/:id" => {
             let f = customer_fields(b)?;
@@ -316,8 +330,9 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 }
             }
             let zone = body_zone(db, b, &f.address).await?;
-            match db.row("UPDATE customers SET name=$1, phone=$2, address=$3, address_url=$4, note=$5, canister_count=$6::int, zone_id=$7::int, updated_at=now()
-                          WHERE id=$8::bigint RETURNING id", p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, &c.id]).await? {
+            let extra = extra_addrs(db, b).await?;
+            match db.row("UPDATE customers SET name=$1, phone=$2, address=$3, address_url=$4, note=$5, canister_count=$6::int, zone_id=$7::int, addresses=COALESCE($9::jsonb, addresses), updated_at=now()
+                          WHERE id=$8::bigint RETURNING id", p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, &c.id, extra]).await? {
                 Some(r) => r,
                 None => return err(404, "Müştəri tapılmadı"),
             }
@@ -331,7 +346,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         "GET /api/sync" => {
             let (at_, days) = (crate::db::now_iso(), or(num(at(&settings(db).await?, "inactive_days")), 90.0));
             let customers = if can(u, "customers") { db.rows(&format!(
-                "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.note, c.zone_id, c.canister_count, c.last_order_at, c.updated_at, b.debt, {PRICES}
+                "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.addresses, c.note, c.zone_id, c.canister_count, c.last_order_at, c.updated_at, b.debt, {PRICES}
                  FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active AND {} ORDER BY c.name", mine(1)),
                 p![driver_scope(u)]).await? } else { vec![] };
             let orders = if can(u, "orders") || can(u, "deliver") { db.rows(&format!(
@@ -368,8 +383,12 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             if truthy(cu) { // offline təkrar göndəriş → mövcud sifariş
                 if let Some(dup) = db.row("SELECT id, driver_id FROM orders WHERE client_uuid = $1::uuid", p![s(cu)]).await? { return Ok(dup); }
             }
-            let Some(cust) = db.row("SELECT id, zone_id FROM customers WHERE id = $1::bigint AND active", p![num(at(b, "customer_id"))]).await? else { return err(400, "Müştəri tapılmadı"); };
-            let zone = if truthy(at(b, "zone_id")) { Some(num(at(b, "zone_id"))) } else { cust["zone_id"].as_f64() }.filter(|z| *z != 0.0);
+            let Some(cust) = db.row("SELECT id, zone_id, addresses FROM customers WHERE id = $1::bigint AND active", p![num(at(b, "customer_id"))]).await? else { return err(400, "Müştəri tapılmadı"); };
+            // address_n: 0 — əsas ünvan, k — müştərinin k-cı əlavə ünvanı
+            let n = parse_int(at(b, "address_n")).unwrap_or(0).max(0) as usize;
+            let extra = if n > 0 { cust["addresses"].as_array().and_then(|a| a.get(n - 1)).cloned() } else { None };
+            need(n == 0 || extra.is_some(), "Ünvan tapılmadı")?;
+            let zone = if truthy(at(b, "zone_id")) { Some(num(at(b, "zone_id"))) } else { extra.as_ref().and_then(|x| x["zone_id"].as_f64()).or(cust["zone_id"].as_f64()) }.filter(|z| *z != 0.0);
             let plan = s(at(b, "plan_date"));
             let (mut driver, mut driver_name) = (None, Value::Null);
             if !can(u, "orders") { driver = uid.clone(); } // sürücü öz adına satış yaradır
@@ -384,13 +403,14 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             }
             let (total, lines) = order_lines(db, items, &Value::Null, s(&cust["id"]), is_admin(u)).await?;
             let o = db.row(
-                "INSERT INTO orders (client_uuid, customer_id, driver_id, zone_id, plan_date, total_amount, note, created_by, pickup)
-                 VALUES ($1::uuid,$2::bigint,$3::uuid,$4::int,$5::date,$6::numeric,$7,$8::uuid,$9::bool) RETURNING id, driver_id",
-                p![s(cu).filter(|_| truthy(cu)), s(&cust["id"]), driver, zone, plan, format!("{total:.2}"), opt_text(at(b, "note")), uid, pickup]).await?.unwrap_or(Value::Null);
+                "INSERT INTO orders (client_uuid, customer_id, driver_id, zone_id, plan_date, total_amount, note, created_by, pickup, address, address_url)
+                 VALUES ($1::uuid,$2::bigint,$3::uuid,$4::int,$5::date,$6::numeric,$7,$8::uuid,$9::bool,$10,$11) RETURNING id, driver_id",
+                p![s(cu).filter(|_| truthy(cu)), s(&cust["id"]), driver, zone, plan, format!("{total:.2}"), opt_text(at(b, "note")), uid, pickup,
+                   extra.as_ref().map(|x| text(&x["address"])), extra.as_ref().map(|x| text(&x["address_url"]))]).await?.unwrap_or(Value::Null);
             for (pid, qty, price) in lines {
                 db.exec("INSERT INTO order_items (order_id, product_id, qty, unit_price) VALUES ($1::bigint,$2::int,$3::int,$4::numeric)", p![s(&o["id"]), pid, qty, price]).await?;
             }
-            if zone.is_some() && !truthy(&cust["zone_id"]) { db.exec("UPDATE customers SET zone_id = $1::int WHERE id = $2::bigint", p![zone, s(&cust["id"])]).await?; }
+            if n == 0 && zone.is_some() && !truthy(&cust["zone_id"]) { db.exec("UPDATE customers SET zone_id = $1::int WHERE id = $2::bigint", p![zone, s(&cust["id"])]).await?; }
             merge(Some(o), vec![("driver_name", driver_name)])
         }
         // Sürücü (yalnız "deliver") öz gözləyən sifarişində günü və sayı dəyişə bilir; status, sürücü və silmə — "orders" icazəsi ilə.

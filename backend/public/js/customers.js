@@ -61,7 +61,7 @@ views.customer = async (id, current) => {
       </div>
       <div class="info">
         ${phones(c.phone).map((p, i) => `<button type="button" data-act="copy" data-arg="${esc(p)}">${ic('phone', 'sm')}<div><small>Telefon${i ? ' ' + (i + 1) : ''}</small><span class="num">${esc(ph(p))}</span></div></button>`).join('')}
-        <div>${ic('pin', 'sm')}<div><small>Ünvan</small>${esc(c.address || 'Ünvan yazılmayıb')}</div></div>
+        ${[{ address: c.address, address_url: c.address_url }, ...(c.addresses || [])].map((a, i, all) => `<a href="${esc(mapUrl(a))}" target="_blank" rel="noopener">${ic('pin', 'sm')}<div><small>Ünvan${all.length > 1 ? ' ' + (i + 1) : ''}</small>${esc(a.address || 'Ünvan yazılmayıb')}</div></a>`).join('')}
         ${c.note ? `<div>${ic('note', 'sm')}<div><small>Qeyd</small>${esc(c.note)}</div></div>` : ''}
       </div>
       <div class="sec"><h2>Sifarişlər</h2></div>
@@ -97,6 +97,8 @@ views.pay = c => {
   });
 };
 
+const addrBox = a => `<div class="card xaddr" style="padding:2px 14px;margin-bottom:10px">${field('pin', 'Əlavə ünvan', `<input class="xa" value="${esc(a?.address)}">`, `<button type="button" class="iconbtn" data-act="deladdr" aria-label="Ünvanı sil">${ic('close', 'sm')}</button>`)}
+  ${field('map', 'Xəritə keçidi', `<input class="xu" value="${esc(a?.address_url)}" placeholder="Waze və ya Google Maps linki">`)}</div>`;
 views.custForm = c => {
   const phField = v => field('phone', 'Telefon', `<input class="fph" value="${esc(v)}" type="tel" inputmode="tel" autocomplete="off" placeholder="50 123 45 67">`);
   page({
@@ -108,16 +110,22 @@ views.custForm = c => {
       ${field('pin', 'Ünvan', inp('faddr', c?.address))}
       ${field('map', 'Xəritə keçidi', inp('furl', c?.address_url, 'placeholder="Waze və ya Google Maps linki"'))}
       ${field('pin', 'Zona', sel('fzone', zonesActive(), c?.zone_id, 'Avtomatik — ünvandan'), chev, 'auto')}
+      <div id="extras">${(c?.addresses || []).map(addrBox).join('')}</div>
+      <button type="button" class="btn ghost sm" data-act="addaddr" style="margin-bottom:10px">${ic('plus', 'sm')}Daha bir ünvan</button>
       ${field('drop', 'Bidon sayı', inp('fcan', c?.canister_count ?? 0, 'type="number" inputmode="numeric" min="0"'))}
       ${c ? '' : field('coin', 'Açılış borcu (₼)', inp('fdebt', 0, 'type="number" inputmode="decimal" step="0.01"'))}
       ${field('note', 'Qeyd', inp('fnote', c?.note))}
       ${c ? `<button class="btn danger" style="margin-top:8px" data-act="del">Müştərini sil</button>` : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
     a: {
+      addaddr: () => { $('#extras').insertAdjacentHTML('beforeend', addrBox()); $('#extras').lastElementChild.querySelector('input').focus(); },
+      deladdr: (_, el) => el.closest('.xaddr').remove(),
       addph: () => { $('#addph').insertAdjacentHTML('beforebegin', phField('')); $('#addph').previousElementSibling.querySelector('input').focus(); },
       save: (_, el) => busy(el, async () => {
         const body = { name: val('fname'), phone: [...document.querySelectorAll('.fph')].map(i => i.value.trim()).filter(Boolean).join(', '), address: val('faddr'),
-          address_url: (/https?:\/\/\S+/.exec(val('furl')) || [val('furl')])[0], /* paylaşılan mətn bütöv yapışdırılıbsa yalnız keçid qalır */ zone_id: val('fzone') || null, canister_count: val('fcan'), note: val('fnote'), opening_debt: c ? undefined : val('fdebt') };
+          address_url: (/https?:\/\/\S+/.exec(val('furl')) || [val('furl')])[0], /* paylaşılan mətn bütöv yapışdırılıbsa yalnız keçid qalır */ zone_id: val('fzone') || null, canister_count: val('fcan'), note: val('fnote'),
+          addresses: [...document.querySelectorAll('.xaddr')].map(x => ({ address: x.querySelector('.xa').value.trim(), address_url: (/https?:\/\/\S+/.exec(x.querySelector('.xu').value) || [x.querySelector('.xu').value.trim()])[0] })).filter(a => a.address),
+          opening_debt: c ? undefined : val('fdebt') };
         if (!body.name) return toast('Ad boş ola bilməz');
         if (c) body.base_updated_at = c.updated_at; // oflayn dəyişiklik köhnə nüsxə üzərindədirsə server toqquşmanı görür
         const r = await send(c ? 'PUT' : 'POST', c ? 'customers/' + c.id : 'customers', body, true);

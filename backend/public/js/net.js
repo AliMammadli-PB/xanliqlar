@@ -173,7 +173,7 @@ function applyLocal(op) {
     const driverId = b.driver_id || (U().role === 'driver' ? U().id : null);
     snap.orders.push({ id: +op.tmp, customer_id: c.id, driver_id: driverId, zone_id: b.zone_id ? +b.zone_id : c.zone_id, plan_date: b.plan_date, status: 'pending',
       total_amount: round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0)), note: b.note || null, completed_at: null, customer_name: c.name, phone: c.phone,
-      address: c.address, address_url: c.address_url, canister_count: c.canister_count, debt: c.debt,
+      address: b.address_n ? c.addresses?.[b.address_n - 1]?.address : c.address, address_url: b.address_n ? c.addresses?.[b.address_n - 1]?.address_url : c.address_url, canister_count: c.canister_count, debt: c.debt,
       driver_name: S.boot.drivers.find(d => d.id === driverId)?.name || (driverId === U().id ? U().name : null), items, paid: 0, pickup: !!b.pickup, local: true });
   } else if ((m = /^orders\/(-?\d+)\/complete$/.exec(op.path))) {
     const o = snap?.orders.find(x => x.id === +m[1]), paid = +b.paid || 0;
@@ -199,12 +199,12 @@ function applyLocal(op) {
     op.label = 'Yeni müştəri · ' + b.name;
     if (!snap) return;
     op.tmp = String(tempId());
-    snap.customers.push({ id: +op.tmp, name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, note: b.note, zone_id: +b.zone_id || null,
+    snap.customers.push({ id: +op.tmp, name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, addresses: b.addresses || [], note: b.note, zone_id: +b.zone_id || null,
       canister_count: +b.canister_count || 0, last_order_at: null, updated_at: now, debt: +b.opening_debt || 0, local: true });
   } else if ((m = /^customers\/(-?\d+)$/.exec(op.path)) && op.method === 'PUT') {
     const c = cust(m[1]);
     op.label = 'Müştəri dəyişikliyi · ' + b.name;
-    if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0 });
+    if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, ...(b.addresses ? { addresses: b.addresses } : {}), note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0 });
   } else op.label = `${op.method} ${op.path}`;
   if (snap) kv.set('snap', snap);
 }

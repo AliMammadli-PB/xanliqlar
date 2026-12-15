@@ -142,12 +142,14 @@ views.newOrder = N => {
   const c = N.customer, prods = S.boot.products.filter(p => p.active);
   const pr = p => priceOf(p, c, N.prices), total = prods.reduce((s, p) => s + pr(p) * (N.items[p.id] || 0), 0);
   const keep = () => { if ($('#ndate')) { N.date = val('ndate'); N.note = val('nnote'); N.pickup = $('#npick').checked; if ($('#ndriver')) N.driver = val('ndriver'); if ($('#nzone')) N.zone = val('nzone'); } };
+  if (c && N.addrFor !== c.id) { N.addrFor = c.id; N.addr = 0; }
   if (c && N.zone === undefined) N.zone = c.zone_id || '';
   page({
     title: 'Yeni sifariş',
     body: `
       <h2 class="group">Müştəri</h2>
       <div data-act="pick">${field('user', 'Müştəri', `<b>${c ? `${esc(c.name)} · ${c.id}` : 'Müştəri seçin'}</b>`, `<span class="tag">${c ? 'dəyiş' : 'seç'}</span>`)}</div>
+      ${c?.addresses?.length ? `<h2 class="group">Ünvan</h2>${[{ address: c.address, zone_id: c.zone_id }, ...c.addresses].map((a, i) => `<div data-act="addr" data-arg="${i}">${field('pin', 'Ünvan ' + (i + 1), `<b>${esc(a.address || 'Ünvan yazılmayıb')}</b>`, N.addr === i ? `<span class="tag">${ic('check', 'sm')}</span>` : '')}</div>`).join('')}` : ''}
       ${c ? field('pin', 'Zona', sel('nzone', zonesActive(), N.zone, 'Zonasız'), c.zone_id && String(N.zone) === String(c.zone_id) ? '<span class="tag">avtomatik</span>' : chev, 'auto') : ''}
       <h2 class="group">Sifariş</h2>
       <div class="card" style="padding:2px 14px;margin-bottom:10px"><label class="check"><input type="checkbox" id="npick" ${N.pickup ? 'checked' : ''}>Satışsız — yalnız boş bidon götürmə</label></div>
@@ -159,6 +161,7 @@ views.newOrder = N => {
     foot: `<button class="btn primary" data-act="create">${ic('check', 'sm')}${N.pickup ? 'Tapşırığı yarat' : P().orders ? 'Yarat və sürücüyə göndər' : 'Sifarişi yarat'}</button>`,
     a: {
       pick: () => { keep(); go('pick', N); },
+      addr: v => { keep(); N.addr = +v; N.zone = ([{ zone_id: c.zone_id }, ...c.addresses][N.addr].zone_id) || ''; render(); },
       price: async v => { keep(); const p = prods.find(x => x.id === +v), n = await askPrice(p, pr(p)); if (n !== undefined) { N.prices[v] = n; render(); } },
       qty: v => { keep(); const [id, d] = v.split(':'); N.items[id] = Math.max(0, (N.items[id] || 0) + +d); render(); },
       create: (_, el) => busy(el, async () => {
@@ -167,7 +170,7 @@ views.newOrder = N => {
         const items = N.pickup ? [] : Object.entries(N.items).filter(([, q]) => q > 0).map(([product_id, qty]) => ({ product_id: +product_id, qty, ...(N.prices[product_id] !== undefined ? { unit_price: N.prices[product_id] } : {}) }));
         if (!items.length && !N.pickup) return toast('Məhsul sayı 0-dır');
         N.uuid = N.uuid ?? uuid();
-        const r = await send('POST', 'orders', { client_uuid: N.uuid, customer_id: c.id, items, plan_date: N.date, zone_id: N.zone || null, driver_id: N.driver || null, note: N.note, ...(N.pickup ? { pickup: true } : {}) }, true);
+        const r = await send('POST', 'orders', { client_uuid: N.uuid, customer_id: c.id, items, plan_date: N.date, zone_id: N.zone || null, address_n: N.addr || 0, driver_id: N.driver || null, note: N.note, ...(N.pickup ? { pickup: true } : {}) }, true);
         if (!r.queued) toast(r.driver_name ? `Yaradıldı — sürücü: ${r.driver_name}` : (r.driver_id ? 'Sifariş yaradıldı' : 'Yaradıldı — bu zonada sürücü yoxdur, əl ilə təyin edin'));
         back();
       }),

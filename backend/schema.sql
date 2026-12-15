@@ -170,7 +170,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup boolean NOT NULL DEFAULT fals
 -- v1.2.1: "boss" rolu (tək hesab; super adminləri yalnız o yaradır və silir) və işçinin silinməsi (sətir tarixçə üçün qalır)
 ALTER TABLE staff ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false;
 ALTER TABLE staff DROP CONSTRAINT IF EXISTS staff_role_check;
-ALTER TABLE staff ADD CONSTRAINT staff_role_check CHECK (role IN ('boss','super','seller','driver'));
+ALTER TABLE staff ADD CONSTRAINT staff_role_check CHECK (role IN ('boss','super','seller','driver','warehouse'));
 
 -- v1.3.0: müştəriyə xüsusi qiymət (sifarişdə admin qiyməti dəyişəndə yazılır); xərc kateqoriyaları settings.expense_cats-dadır
 CREATE TABLE IF NOT EXISTS customer_prices (
@@ -195,3 +195,8 @@ CREATE TABLE IF NOT EXISTS stock_moves (
 CREATE INDEX IF NOT EXISTS stock_moves_product ON stock_moves (product_id);
 ALTER TABLE staff DROP CONSTRAINT IF EXISTS staff_role_check;
 ALTER TABLE staff ADD CONSTRAINT staff_role_check CHECK (role IN ('boss','super','seller','driver','warehouse'));
+
+-- v1.4.0: müştərinin əlavə ünvanları (əsas ünvan öz sütunlarında qalır) və sifarişin seçilmiş ünvanı (boşdursa — əsas ünvan)
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS addresses jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS address text;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS address_url text;
