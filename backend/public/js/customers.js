@@ -48,7 +48,7 @@ views.customer = async (id, current) => {
         <span class="badge ${c.debt > 0 ? 'cancel' : 'done'}">${c.debt > 0 ? 'Borclu' : 'Borcsuz'}</span></div></header>
       <div class="quick">
         ${c.phone ? qa('button', 'type="button" data-act="call"', 'phone', 'Zəng') : ''}
-        ${can.orders || can.deliver ? qa('button', 'type="button" data-act="order"', 'plus', 'Sifariş', true) : ''}
+        ${can.orders ? qa('button', 'type="button" data-act="order"', 'plus', 'Sifariş', true) : ''}
         ${can.payments ? qa('button', 'type="button" data-act="pay"', 'coin', 'Ödəniş') : ''}
         ${qa('a', `href="${esc(mapUrl(c))}" target="_blank" rel="noopener"`, 'map', 'Xəritə')}
         ${can.customers_edit ? qa('button', 'type="button" data-act="edit"', 'edit', 'Redaktə') : ''}
@@ -66,7 +66,7 @@ views.customer = async (id, current) => {
       </div>
       <div class="sec"><h2>Sifarişlər</h2></div>
       <div class="card list">${c.orders.map(o => lrow(ic('box', 'sm'), `${oid(o)} · ${itemsText(o)}`, `${dlabel(o.plan_date)} · ${o.driver_name || 'sürücüsüz'}`, `<span class="rt num">${m(o.total_amount)}<small><span class="badge ${ST[o.status][0]}">${ST[o.status][1]}</span></small></span>`)).join('')
-        || empty('box', 'Hələ sifariş yoxdur', 'Bu müştərinin ilk sifarişini indi yarada bilərsiniz.', can.orders || can.deliver ? `<button class="btn tonal sm" data-act="order">${ic('plus', 'sm')}Sifariş yarat</button>` : '')}</div>
+        || empty('box', 'Hələ sifariş yoxdur', 'Bu müştərinin ilk sifarişini indi yarada bilərsiniz.', can.orders ? `<button class="btn tonal sm" data-act="order">${ic('plus', 'sm')}Sifariş yarat</button>` : '')}</div>
       <div class="sec"><h2>Ödənişlər</h2></div>
       <div class="card list">${c.payments.map(p => lrow(ic('coin', 'sm'), m(p.amount), `${tlabel(p.paid_at)} · ${p.method === 'cash' ? 'Nağd' : 'Köçürmə'} · ${p.staff_name || ''}`, '', '', '', 'on')).join('')
         || empty('coin', 'Ödəniş qeydi yoxdur', c.debt > 0 ? 'Borc ödəniləndə qeydlər burada görünəcək.' : '')}</div>`,

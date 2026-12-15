@@ -107,6 +107,8 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Sifariş yaradanda müştərinin ünvanları siyahı kimi çıxır, seçilən ünvan sifarişdə `orders.address/address_url` kimi donur (müştərinin ünvanı sonra dəyişsə də sifariş qalır). Seçim zonanı da dəyişir; sürücüyə həmin ünvan və Waze keçidi görünür.
 - Sifarişin ünvanı yaradılandan sonra dəyişdirilmir (səhv olsa sifarişi silib yenidən yaradın).
 
+- **1.4.1:** sifarişi yalnız "Bütün sifarişlər" icazəsi olanlar (admin, satıcı) yaradır; sürücü öz sifarişini çatdırır, gününü və sayını dəyişir, amma yenisini yarada bilmir.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
