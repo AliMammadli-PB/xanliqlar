@@ -18,7 +18,7 @@ const OD: Perm = Any(&["orders", "deliver"]);
 const ROUTES: &[(&str, Perm)] = &[
     ("POST /api/login", Open), ("POST /api/logout", Auth), ("GET /api/bootstrap", Auth),
     ("GET /api/customers", Any(&["customers"])), ("GET /api/customers/:id", Any(&["customers"])), ("POST /api/customers", Any(&["customers_edit"])),
-    ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth), ("GET /api/panel/customers", Panel), ("POST /api/panel/followups", Panel),
+    ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth), ("GET /api/panel/customers", Panel), ("POST /api/panel/followups", Panel), ("POST /api/panel/session", Panel),
     ("GET /api/orders", OD), ("GET /api/orders/:id", OD), ("POST /api/orders", Any(&["orders"])), ("PUT /api/orders/:id", OD), ("DELETE /api/orders/:id", Any(&["orders"])), ("POST /api/orders/:id/complete", OD),
     ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin),
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
@@ -383,6 +383,23 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                (SELECT COALESCE(sum(amount), 0)::float FROM payments WHERE customer_id = c.id) AS paid
              FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active ORDER BY c.id DESC", p![]).await?),
         "POST /api/panel/followups" => { let (added, ..) = import_followups(db, b).await?; json!({ "added": added }) }
+
+        // Sayt panelində giriş etmiş adam üçün tətbiq hesabı: ilk dəfə satıcı hüququ ilə yaranır, sonra hüquqları boss "İşçilər"dən dəyişir.
+        // Parolu yoxdur (birbaşa giriş mümkün deyil); boss söndürsə və ya silsə yenidən açılmır.
+        "POST /api/panel/session" => {
+            let (id, name) = (trimmed(at(b, "id")), trimmed(at(b, "name")));
+            need(!id.is_empty() && !name.is_empty(), "İstifadəçi səhvdir")?;
+            let login = format!("sayt:{id}");
+            let seller = ["customers", "customers_edit", "orders", "payments", "calls", "debts", "gps"];
+            let full = truthy(at(b, "full"));
+            let perms: Map<String, Value> = PERMS.iter().map(|p| (p.to_string(), json!(seller.contains(p) || (full && ["reports", "stock"].contains(p))))).collect();
+            db.exec("INSERT INTO staff (name, login, pass_hash, pass_salt, role, permissions) SELECT $1, $2, 'x', 'x', 'seller', $3::jsonb
+                     WHERE NOT EXISTS (SELECT 1 FROM staff WHERE login = $2 OR login LIKE $2 || '#%') ON CONFLICT DO NOTHING", p![name, &login, Value::Object(perms).to_string()]).await?;
+            let Some(st) = db.row("SELECT id FROM staff WHERE login = $1 AND active", p![&login]).await? else { return err(409, "Bu hesab üçün satış və kassa bağlanıb. Boss ilə əlaqə saxlayın."); };
+            let token = hex::encode(random_bytes::<32>());
+            db.exec("INSERT INTO sessions (token_hash, staff_id, expires_at) VALUES ($1, $2::uuid, now() + interval '12 hours')", p![sha(&token), s(&st["id"])]).await?;
+            json!({ "token": token })
+        }
 
         // Oflayn nüsxə: istifadəçinin görməyə icazəsi olan müştərilər və yaxın günlərin sifarişləri (cihazda IndexedDB-də saxlanır)
         "GET /api/sync" => {

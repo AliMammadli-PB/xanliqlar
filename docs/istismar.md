@@ -124,6 +124,12 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Açar: `.env` → `PANEL_KEY` (ən azı 32 simvol) və eyni dəyər `/etc/xanliqlar/panel-key` (0600). Açar yalnız serverin daxilindən işləyir (nginx-dən gələn sorğu qəbul edilmir), yalnız müştəri və zəng icazəsi var.
 - Panelin öz faylında yalnız zəng statusları və E-sistem dövrünün alış/ödəniş məbləğləri qalır.
 
+## Tətbiqin ekranları sayt panelində (1.5.2)
+- Saytın admin panelində Satışlar, Borclar, Kassa və xərclər, Canlı xəritə, Anbar, Hesabatlar, İcmal, Daxili zəng bölmələri `/app/?embed=1` çərçivəsidir: eyni kod, eyni baza.
+- Ayrıca giriş yoxdur: panel `POST /api/panel/session` ilə 12 saatlıq açar alır. Hər panel istifadəçisi üçün "İşçilər"də `sayt:<id>` loginli satıcı hesabı yaranır (parolsuz, birbaşa giriş mümkün deyil); satış və kassa onun adına yazılır.
+- Hüquqları boss "İşçilər"dən dəyişir; hesab söndürülsə və ya silinsə paneldə satış bölməsi bağlanır. İşçi, məhsul, qiymət və parametrlər yalnız boss/super hesabındadır.
+- Yeni satışda "Yeni müştəri yarat" düyməsi: yaradılan müştəri satışa özü düşür.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

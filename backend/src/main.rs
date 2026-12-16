@@ -113,7 +113,7 @@ async fn serve_file(app: &App, root: &Path, rel: &str) -> Option<Resp> {
         // Cloudflare .js/.css fayllarını 4 saat keşləyir → ünvana versiya əlavə olunur, HTML isə keşlənmir
         let html = tokio::fs::read_to_string(&file).await.ok()?;
         let html = regex::Regex::new(r#"((?:app\.css|js/[\w-]+\.js))""#).unwrap().replace_all(&html, format!("${{1}}?v={}\"", app.asset_v));
-        return Some(reply(200, mime(ext), &[("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
+        return Some(reply(200, mime(ext), &[("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"),
             ("Referrer-Policy", "same-origin"), ("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")], html.into_owned()));
     }
     // ponytail: fayl bütöv yaddaşa oxunur (ən böyüyü APK, bir neçə MB); çox böyük fayl gələrsə axınla göndərmək lazımdır
@@ -220,7 +220,7 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
             }
             None => routes::route(app, name, &c, &mut Db::Pool(app.pool.clone())).await?,
         };
-        if method != "GET" && !["/api/rtc/", "/api/login", "/api/logout"].iter().any(|p| path.starts_with(p)) { app.announce(&path, &c.u["id"]); }
+        if method != "GET" && !["/api/rtc/", "/api/login", "/api/logout", "/api/panel/session"].iter().any(|p| path.starts_with(p)) { app.announce(&path, &c.u["id"]); }
         out
     };
     if let Some(csv) = out.get("csv").and_then(Value::as_str) {

@@ -5,16 +5,24 @@ async function start() {
   // Onlayn: serverdən. Oflayn: əvvəl giriş etmiş hesabın cihazdakı nüsxəsi ilə açılır (get() keşə düşür).
   try { S.boot = await get('bootstrap'); } catch (e) {
     if (!S.token) return;
-    toast(isNet(e) ? 'İnternet yoxdur. Bu cihazda ilk açılış üçün bağlantı lazımdır.' : e.message); return views.login();
+    toast(isNet(e) ? 'İnternet yoxdur. Bu cihazda ilk açılış üçün bağlantı lazımdır.' : e.message); return EMBED ? parent.xanPanelRenew?.() : views.login();
   }
   if (S.boot.user.id !== S.uid) useAccount(S.boot.user);
   notices.owner = U().id; notices.read = new Set(load('notice-read:' + U().id, []));
   rtcLoop(); syncNotices(); loadIce();
   flush().then(() => syncDown(true));
-  setTab(tabs()[0][0]);
+  EMBED ? xanOpen(parent.xanPanelView || ['orders']) : setTab(tabs()[0][0]);
   const rel = S.boot.release, sh = shell();
-  if (rel && sh && rel.versionCode > sh.code) { toast(`Yeni versiya var: v${rel.version}`); if (rel.mandatory) go('settings'); }
+  if (rel && sh && !EMBED && rel.versionCode > sh.code) { toast(`Yeni versiya var: v${rel.version}`); if (rel.mandatory) go('settings'); }
 }
+// Sayt paneli bölməni buradan açır: ['cash'], ['cash', 'expense'], ['orders', 'newOrder', müştəri id]
+window.xanOpen = async ([tab, view, customer]) => {
+  if (!S.token || !S.boot) return; // hələ yüklənir — start() özü açacaq
+  document.querySelectorAll('dialog.sheet[open]').forEach(d => d.shut());
+  setTab(tab);
+  if (!view) return;
+  try { go(view, customer ? { customer: await get('customers/' + customer) } : {}); } catch (e) { toast(e.message); }
+};
 addEventListener('online', reconnect);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncNotices(); flush(); liveRefresh(); if (RTC.call?.state === 'ringing' && !RTC.ringT) ring(true, true); } });
 setInterval(() => { if (!document.hidden) syncNotices(); }, 45000);
@@ -25,7 +33,7 @@ window.xanOnline = reconnect; // APK: şəbəkə qayıdanda qabıq çağırır (
 // 1.1.0+ APK-da interfeys paketin içindədir → işçi lazım deyil, köhnəsi silinir.
 if ('serviceWorker' in navigator) {
   if (Secure.native()) { navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {}); window.caches?.keys().then(ks => ks.forEach(k => caches.delete(k))).catch(() => {}); }
-  else navigator.serviceWorker.register('sw.js?v=151').catch(() => {});
+  else navigator.serviceWorker.register('sw.js?v=152').catch(() => {});
 }
 if (window.visualViewport && !CSS.supports('height', '100dvh')) {
   const viewport = window.visualViewport;
@@ -39,5 +47,5 @@ DB.ready.then(() => {
   migrateLegacy();
   navigator.storage?.persist?.().catch(() => {}); // brauzer yer azalanda bazanı silməsin
   S.token = Secure.get();
-  S.token ? start() : views.login();
+  S.token ? start() : EMBED ? parent.xanPanelRenew?.() : views.login();
 });

@@ -3,6 +3,9 @@
 
 // ── köməkçilər ──────────────────────────────────────────────────────────────
 const $ = s => document.querySelector(s);
+// Saytın admin panelinin içində (iframe) açılıb: öz menyusu gizlidir, bölməni panel seçir, giriş açarını panel verir
+const EMBED = window.parent !== window && new URLSearchParams(location.search).has('embed');
+if (EMBED) document.documentElement.classList.add('embed');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true"><use href="#${n}"/></svg>`;
 const num = n => {
@@ -77,7 +80,7 @@ const art = (name, fallback) => name
 // Tema: sistem / açıq / tünd (Ayarlar-dan dəyişir)
 const THEME = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
-  const pref = load('theme', 'system'), dark = pref === 'dark' || (pref === 'system' && THEME.matches);
+  const pref = load('theme', 'system'), dark = !EMBED && (pref === 'dark' || (pref === 'system' && THEME.matches));
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.querySelector('meta[name="theme-color"]').content = dark ? '#121517' : '#f6f4ef';
   try { window.XanApp?.theme?.(dark ? 1 : 0); } catch { /* köhnə qabıq */ }
@@ -137,7 +140,7 @@ const askText = (title, value = '', label = 'Ad', attrs = '') => new Promise(res
 
 // ── vəziyyət ────────────────────────────────────────────────────────────────
 // token, boot, outbox və done başlanğıcda yerli bazadan yüklənir (db.js, main.js); uid — bu cihazda son giriş edən hesab
-const S = { token: '', uid: load('uid', ''), boot: null, tab: null, stack: [], outbox: [], done: {} };
+const S = { token: '', uid: EMBED ? '' : load('uid', ''), boot: null, tab: null, stack: [], outbox: [], done: {} };
 const U = () => S.boot.user, P = () => S.boot.user.perms;
 const zn = id => (S.boot.zones.find(z => z.id === +id) || {}).name || 'Zonasız';
 const zoneIds = x => x?.zone_ids?.length ? x.zone_ids : x?.zone_id ? [x.zone_id] : []; // sürücünün bir neçə zonası ola bilər

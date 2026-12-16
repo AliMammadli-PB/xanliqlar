@@ -137,6 +137,10 @@ views.order = o => {
 };
 
 views.newOrder = N => {
+  if (N.addNew) { // "Yeni müştəri" formasından qayıdış
+    const cu = views.custForm.last; N.addNew = false; views.custForm.last = null;
+    if (cu?.id) { N.customer = cu; N.zone = undefined; N.prices = {}; }
+  }
   N.items = N.items ?? Object.fromEntries(S.boot.products.filter(p => p.active).map((p, i) => [p.id, i === 0 ? 1 : 0]));
   N.date = N.date ?? today(); N.driver = N.driver ?? ''; N.note = N.note ?? ''; N.prices = N.prices ?? {};
   const c = N.customer, prods = S.boot.products.filter(p => p.active);
@@ -149,6 +153,7 @@ views.newOrder = N => {
     body: `
       <h2 class="group">Müştəri</h2>
       <div data-act="pick">${field('user', 'Müştəri', `<b>${c ? `${esc(c.name)} · ${c.id}` : 'Müştəri seçin'}</b>`, `<span class="tag">${c ? 'dəyiş' : 'seç'}</span>`)}</div>
+      ${P().customers_edit && !c ? `<button type="button" class="btn tonal sm" data-act="addcust" style="margin-bottom:10px">${ic('plus', 'sm')}Yeni müştəri yarat</button>` : ''}
       ${c?.addresses?.length ? `<h2 class="group">Ünvan</h2>${[{ address: c.address, zone_id: c.zone_id }, ...c.addresses].map((a, i) => `<div data-act="addr" data-arg="${i}">${field('pin', 'Ünvan ' + (i + 1), `<b>${esc(a.address || 'Ünvan yazılmayıb')}</b>`, N.addr === i ? `<span class="tag">${ic('check', 'sm')}</span>` : '')}</div>`).join('')}` : ''}
       ${c ? field('pin', 'Zona', sel('nzone', zonesActive(), N.zone, 'Zonasız'), c.zone_id && String(N.zone) === String(c.zone_id) ? '<span class="tag">avtomatik</span>' : chev, 'auto') : ''}
       <h2 class="group">Sifariş</h2>
@@ -161,6 +166,7 @@ views.newOrder = N => {
     foot: `<button class="btn primary" data-act="create">${ic('check', 'sm')}${N.pickup ? 'Tapşırığı yarat' : P().orders ? 'Yarat və sürücüyə göndər' : 'Sifarişi yarat'}</button>`,
     a: {
       pick: () => { keep(); go('pick', N); },
+      addcust: () => { keep(); N.addNew = true; views.custForm.last = null; go('custForm', null); },
       addr: v => { keep(); N.addr = +v; N.zone = ([{ zone_id: c.zone_id }, ...c.addresses][N.addr].zone_id) || ''; render(); },
       price: async v => { keep(); const p = prods.find(x => x.id === +v), n = await askPrice(p, pr(p)); if (n !== undefined) { N.prices[v] = n; render(); } },
       qty: v => { keep(); const [id, d] = v.split(':'); N.items[id] = Math.max(0, (N.items[id] || 0) + +d); render(); },

@@ -251,10 +251,10 @@ async function flush() {
 
 function logoutLocal() {
   S.token = ''; Secure.set(''); // nüsxə və növbə silinmir — eyni hesab yenidən girəndə davam edir; başqa hesab onları görmür
-  S.stack = []; resetNotices(); views.login();
+  S.stack = []; resetNotices(); EMBED ? parent.xanPanelRenew?.() : views.login();
 }
 function useAccount(user) { // hesab dəyişəndə həmin hesabın öz növbəsi və nüsxəsi yüklənir
-  S.uid = user.id; store('uid', S.uid);
+  S.uid = user.id; if (!EMBED) store('uid', S.uid);
   S.outbox = loadOutbox(); S.done = kv.get('done', {});
 }
 

@@ -52,13 +52,15 @@ const kv = {
 const Secure = {
   native: () => { try { return typeof window.XanApp?.secureGet === 'function'; } catch { return false; } },
   get() {
+    if (EMBED) return sessionStorage.panelToken || ''; // /app/-da ayrıca giriş edən hesaba toxunmur
     if (!this.native()) return localStorage.token || '';
     const old = localStorage.token; // köhnə versiyadan köçürmə
     if (old) { XanApp.secureSet('token', old); localStorage.removeItem('token'); }
     return XanApp.secureGet('token') || '';
   },
   set(t) {
-    if (this.native()) XanApp.secureSet('token', t || '');
+    if (EMBED) t ? sessionStorage.panelToken = t : sessionStorage.removeItem('panelToken');
+    else if (this.native()) XanApp.secureSet('token', t || '');
     else if (t) localStorage.token = t; else localStorage.removeItem('token');
   },
 };

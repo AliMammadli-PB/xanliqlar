@@ -612,3 +612,8 @@ button.st:active{background:var(--sunken)}
 .screen-art{display:grid;place-items:center;flex:none;width:32px;height:32px;margin-right:8px}
 .screen-art .art{width:30px;height:30px}
 @media(prefers-reduced-motion:reduce){.nav-icon .art{transition:none}}
+
+/* saytın admin panelinin içində: menyu panelindir */
+.embed #app{max-width:none;box-shadow:none}
+.embed #app>.nav,.embed #app>.nav.deep{display:none!important}
+@media(min-width:1000px){.embed #app{grid-template:"top" auto "off" auto "body" minmax(0,1fr) "foot" auto / minmax(0,1fr)}}
