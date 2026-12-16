@@ -33,6 +33,7 @@ pub struct App {
     pub asset_v: String,
     pub turn_urls: Vec<String>,
     pub turn_secret: String,
+    pub panel_key: String,
     pub gps: tokio::sync::Mutex<gps::Gps>,
     // ponytail: növbələr və giriş sayğacı yaddaşdadır, bir proses üçündür; server yenidən başlayanda davam edən zəngin siqnalı itir.
     pub rtc: Mutex<HashMap<String, Peer>>,
@@ -179,7 +180,10 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
         (head("authorization"), head("x-real-ip"), head("x-op-id"))
     };
     let token = auth.strip_prefix("Bearer ").unwrap_or(&auth).to_string();
-    let u = if token.is_empty() { Value::Null } else {
+    // Saytın admin paneli (Node, eyni server) müştəriləri bu açarla oxuyur və yazır; yalnız müştəri və zəng icazəsi var.
+    let panel = app.panel_key.len() >= 32 && real_ip.is_empty() && sha(&token) == sha(&app.panel_key);
+    let u = if panel { json!({ "id": "00000000-0000-0000-0000-000000000000", "name": "Sayt paneli", "role": "panel", "permissions": { "customers": true, "customers_edit": true, "calls": true } }) }
+    else if token.is_empty() { Value::Null } else {
         Db::Pool(app.pool.clone()).row("SELECT s.* FROM sessions x JOIN staff s ON s.id = x.staff_id WHERE x.token_hash = $1 AND x.expires_at > now() AND s.active", p![sha(&token)]).await?.unwrap_or(Value::Null)
     };
     let ip = Some(real_ip).filter(|s| !s.is_empty()).unwrap_or_else(|| addr.ip().to_string());
@@ -194,7 +198,7 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
         let Some((name, perm, id)) = routes::find(&method, &path) else { return err(404, "Tapılmadı"); };
         if perm != routes::Perm::Open {
             if c.u.is_null() { return err(401, "Giriş tələb olunur"); }
-            let ok = match perm { routes::Perm::Admin => is_admin(&c.u), routes::Perm::Any(ps) => ps.iter().any(|p| can(&c.u, p)), _ => true };
+            let ok = match perm { routes::Perm::Admin => is_admin(&c.u), routes::Perm::Panel => panel, routes::Perm::Any(ps) => ps.iter().any(|p| can(&c.u, p)), _ => true };
             if !ok { return err(403, "İcazə yoxdur"); }
         }
         c.id = id;
@@ -274,7 +278,7 @@ async fn run() -> Result<(), String> {
     let wialon = Some(env("WIALON_API_URL")).filter(|s| !s.is_empty()).unwrap_or("https://hst-api.wialon.com".into());
     let app = Arc::new(App {
         pool, releases: dir.join("releases"), public, asset_v: asset_v.to_string(),
-        turn_urls: env("TURN_URLS").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(), turn_secret: env("TURN_SECRET"),
+        turn_urls: env("TURN_URLS").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(), turn_secret: env("TURN_SECRET"), panel_key: env("PANEL_KEY"),
         gps: tokio::sync::Mutex::new(gps::Gps::new(wialon, env("WIALON_TOKEN"))),
         rtc: Mutex::default(), logins: Mutex::default(),
     });

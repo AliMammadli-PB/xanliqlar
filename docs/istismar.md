@@ -119,6 +119,11 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Zəng hesabın bütün cihazlarında çalır; birində cavab veriləndə o birilər susur.
 - Axtarış açıq olanda siyahı, açıq sifariş kartı isə başqa cihazda dəyişəndə özü yenilənir.
 
+## Saytın admin paneli eyni bazadadır
+- Saytın (Node) paneli müştəriləri `GET /api/panel/customers`-dən oxuyur; yaratma, redaktə, silmə və zəng qeydləri də bu serverə yazılır, telefon dərhal görür.
+- Açar: `.env` → `PANEL_KEY` (ən azı 32 simvol) və eyni dəyər `/etc/xanliqlar/panel-key` (0600). Açar yalnız serverin daxilindən işləyir (nginx-dən gələn sorğu qəbul edilmir), yalnız müştəri və zəng icazəsi var.
+- Panelin öz faylında yalnız zəng statusları və E-sistem dövrünün alış/ödəniş məbləğləri qalır.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

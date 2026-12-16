@@ -12,13 +12,13 @@ impl Ctx { fn q(&self, k: &str) -> &str { self.qs.get(k).map(String::as_str).unw
 
 /// Open = açıq, Auth = istənilən giriş etmiş, Admin = super, Any = icazələrdən biri kifayətdir.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Perm { Open, Auth, Admin, Any(&'static [&'static str]) }
+pub enum Perm { Open, Auth, Admin, Panel, Any(&'static [&'static str]) }
 use Perm::*;
 const OD: Perm = Any(&["orders", "deliver"]);
 const ROUTES: &[(&str, Perm)] = &[
     ("POST /api/login", Open), ("POST /api/logout", Auth), ("GET /api/bootstrap", Auth),
     ("GET /api/customers", Any(&["customers"])), ("GET /api/customers/:id", Any(&["customers"])), ("POST /api/customers", Any(&["customers_edit"])),
-    ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth),
+    ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth), ("GET /api/panel/customers", Panel), ("POST /api/panel/followups", Panel),
     ("GET /api/orders", OD), ("GET /api/orders/:id", OD), ("POST /api/orders", Any(&["orders"])), ("PUT /api/orders/:id", OD), ("DELETE /api/orders/:id", Any(&["orders"])), ("POST /api/orders/:id/complete", OD),
     ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin),
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
@@ -250,6 +250,30 @@ async fn rtc_poll(app: &App, c: &Ctx) -> Value {
     json!({ "events": p.queue.drain(..).filter(|e| now - e["at"].as_i64().unwrap_or(0) < 60000).collect::<Vec<_>>() })
 }
 
+/// Saytın admin panelindəki zəng qeydləri → zəng tarixçəsi və bidon sayı. Hər qeyd yalnız bir dəfə yazılır (source_key).
+async fn import_followups(db: &mut Db, data: &Value) -> R<(i32, i64, i32)> {
+    let (mut added, mut missing, mut bidon) = (0, 0, 0);
+    for (id, f) in data.as_object().into_iter().flatten() {
+        let Some(c) = db.row("SELECT id FROM customers WHERE id = $1::bigint", p![id]).await? else { missing += 1; continue; };
+        let mut sum = 0; // düzəlişlər birlikdə tətbiq olunur: tək-tək yazılsa, aralıqda sıfırda kəsilib cəmi pozur
+        for h in f["history"].as_array().into_iter().flatten() {
+            let kind = h["type"].as_str().unwrap_or("");
+            if !["talked", "not_talked", "note", "canister", "pickup_request", "pickup_done"].contains(&kind) { continue; }
+            let delta = parse_int(at(h, "delta")).unwrap_or(0);
+            let result = match kind { "pickup_request" => Some("Bidonu qaytaracaq".into()), "canister" | "pickup_done" => Some(format!("Bidon {delta:+}")), _ => opt_text(at(h, "result")) };
+            let new = db.exec("INSERT INTO calls (customer_id, talked, result, note, by_name, created_at, source_key) VALUES ($1::bigint,$2::bool,$3,$4,$5,$6::timestamptz,$7) ON CONFLICT DO NOTHING",
+                p![s(&c["id"]), kind == "talked", result, opt_text(at(h, "note")), opt_text(at(h, "by")), text(at(h, "at")), format!("{id}:{}:{kind}", text(at(h, "at")))]).await?;
+            if new == 0 { continue; }
+            added += 1; sum += delta;
+        }
+        if sum != 0 {
+            db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int), updated_at = now() WHERE id = $2::bigint", p![sum, s(&c["id"])]).await?;
+            bidon += sum;
+        }
+    }
+    Ok((added, bidon, missing))
+}
+
 pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value> {
     let (u, b) = (&c.u, &c.body);
     let uid = s(&u["id"]);
@@ -350,6 +374,15 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             db.exec("UPDATE customers SET active = false, updated_at = now() WHERE id = $1::bigint", p![&c.id]).await?;
             json!({})
         }
+
+        // Saytın admin paneli
+        "GET /api/panel/customers" => json!(db.rows(
+            "SELECT c.id, c.name, COALESCE(c.phone, '') AS phone, COALESCE(c.address, '') AS address, COALESCE(c.address_url, '') AS address_url, COALESCE(c.note, '') AS note, c.zone_id, c.canister_count,
+               c.created_at, c.last_order_at, c.updated_at AS revision, b.debt::float AS debt,
+               (SELECT COALESCE(sum(total_amount), 0)::float FROM orders WHERE customer_id = c.id AND status = 'completed') AS bought,
+               (SELECT COALESCE(sum(amount), 0)::float FROM payments WHERE customer_id = c.id) AS paid
+             FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active ORDER BY c.id DESC", p![]).await?),
+        "POST /api/panel/followups" => { let (added, ..) = import_followups(db, b).await?; json!({ "added": added }) }
 
         // Oflayn nüsxə: istifadəçinin görməyə icazəsi olan müştərilər və yaxın günlərin sifarişləri (cihazda IndexedDB-də saxlanır)
         "GET /api/sync" => {
@@ -937,25 +970,7 @@ pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
         "--import-followups" => {
             let file = args.get(2).ok_or("İstifadə: --import-followups <customer-followup.json>")?;
             let data: Value = serde_json::from_str(&std::fs::read_to_string(file).map_err(|x| x.to_string())?).map_err(|x| x.to_string())?;
-            let (mut added, mut missing, mut bidon) = (0, 0, 0);
-            for (id, f) in data.as_object().into_iter().flatten() {
-                let Some(c) = db.row("SELECT id FROM customers WHERE source_id = $1::bigint", p![id]).await.map_err(e)? else { missing += 1; continue; };
-                let mut sum = 0; // düzəlişlər birlikdə tətbiq olunur: tək-tək yazılsa, aralıqda sıfırda kəsilib cəmi pozur
-                for h in f["history"].as_array().into_iter().flatten() {
-                    let kind = h["type"].as_str().unwrap_or("");
-                    if !["talked", "not_talked", "note", "canister", "pickup_request", "pickup_done"].contains(&kind) { continue; }
-                    let delta = parse_int(at(h, "delta")).unwrap_or(0);
-                    let result = match kind { "pickup_request" => Some("Bidonu qaytaracaq".into()), "canister" | "pickup_done" => Some(format!("Bidon {delta:+}")), _ => opt_text(at(h, "result")) };
-                    let new = db.exec("INSERT INTO calls (customer_id, talked, result, note, by_name, created_at, source_key) VALUES ($1::bigint,$2::bool,$3,$4,$5,$6::timestamptz,$7) ON CONFLICT DO NOTHING",
-                        p![s(&c["id"]), kind == "talked", result, opt_text(at(h, "note")), opt_text(at(h, "by")), text(at(h, "at")), format!("{id}:{}:{kind}", text(at(h, "at")))]).await.map_err(e)?;
-                    if new == 0 { continue; }
-                    added += 1; sum += delta;
-                }
-                if sum != 0 {
-                    db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int), updated_at = now() WHERE id = $2::bigint", p![sum, s(&c["id"])]).await.map_err(e)?;
-                    bidon += sum;
-                }
-            }
+            let (added, bidon, missing) = import_followups(&mut db, &data).await.map_err(e)?;
             println!("zəng qeydi əlavə edildi: {added}, bidon düzəlişi: {bidon}, bazada olmayan müştəri: {missing}");
         }
         other => return Err(format!("Naməlum əmr: {other}")),
