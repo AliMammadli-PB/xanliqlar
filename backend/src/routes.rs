@@ -20,7 +20,7 @@ const ROUTES: &[(&str, Perm)] = &[
     ("GET /api/customers", Any(&["customers"])), ("GET /api/customers/:id", Any(&["customers"])), ("POST /api/customers", Any(&["customers_edit"])),
     ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth), ("GET /api/panel/customers", Panel), ("POST /api/panel/followups", Panel), ("POST /api/panel/session", Panel),
     ("GET /api/orders", OD), ("GET /api/orders/:id", OD), ("POST /api/orders", Any(&["orders"])), ("PUT /api/orders/:id", OD), ("DELETE /api/orders/:id", Any(&["orders"])), ("POST /api/orders/:id/complete", OD),
-    ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin),
+    ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin), ("POST /api/expense-templates", Auth), ("DELETE /api/expense-templates/:id", Auth),
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
     ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
     ("GET /api/rtc/poll", Auth), ("POST /api/rtc/signal", Auth), ("GET /api/rtc/ice", Auth), ("GET /api/rtc/peers", Auth), ("GET /api/notifications", Auth),
@@ -121,8 +121,8 @@ async fn order_lines(db: &mut Db, items: &[Value], keep: &Value, cust: P, admin:
 async fn undo_complete(db: &mut Db, o: &Value) -> R<()> {
     let n = db.row("SELECT COALESCE(sum(i.qty), 0)::int AS n FROM order_items i JOIN products p ON p.id = i.product_id
                     WHERE i.order_id = $1::bigint AND p.is_canister", p![s(&o["id"])]).await?.map(|r| num(&r["n"])).unwrap_or(0.0);
-    db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count - ($1::int - COALESCE($2::int, $1::int))) WHERE id = $3::bigint",
-        p![n, s(&o["returned"]), s(&o["customer_id"])]).await?;
+    db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count - COALESCE($4::int, $1::int - COALESCE($2::int, $1::int))), updated_at = now() WHERE id = $3::bigint",
+        p![n, s(&o["returned"]), s(&o["customer_id"]), s(&o["bidon_delta"])]).await?;
     db.exec("DELETE FROM payments WHERE order_id = $1::bigint", p![s(&o["id"])]).await?;
     Ok(())
 }
@@ -310,6 +310,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             ("products", db.rows("SELECT id, name, price, is_canister, active FROM products ORDER BY id", p![]).await?.into()),
             ("drivers", db.rows("SELECT id, name, zone_id, zone_ids FROM staff WHERE role = 'driver' AND active ORDER BY name", p![]).await?.into()),
             ("settings", settings(db).await?),
+            ("expense_templates", db.rows("SELECT id, category, amount, COALESCE(note, '') AS note, staff_id FROM expense_templates ORDER BY id", p![]).await?.into()),
             ("release", app.latest_release()),
         ]),
 
@@ -442,11 +443,21 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             if truthy(cu) { // offline təkrar göndəriş → mövcud sifariş
                 if let Some(dup) = db.row("SELECT id, driver_id FROM orders WHERE client_uuid = $1::uuid", p![s(cu)]).await? { return Ok(dup); }
             }
+            let paid = money_or0(at(b, "paid")); // satış yazılanda alınan pul; qalanı çatdıranda alınır
+            need(paid >= 0.0 && (paid == 0.0 || !pickup), "Məbləğ səhvdir")?;
+            if paid > 0.0 && !can(u, "payments") { return err(403, "Ödəniş yazmaq icazəniz yoxdur"); }
             let Some(cust) = db.row("SELECT id, zone_id, addresses FROM customers WHERE id = $1::bigint AND active", p![num(at(b, "customer_id"))]).await? else { return err(400, "Müştəri tapılmadı"); };
             // address_n: 0 — əsas ünvan, k — müştərinin k-cı əlavə ünvanı
             let n = parse_int(at(b, "address_n")).unwrap_or(0).max(0) as usize;
             let extra = if n > 0 { cust["addresses"].as_array().and_then(|a| a.get(n - 1)).cloned() } else { None };
             need(n == 0 || extra.is_some(), "Ünvan tapılmadı")?;
+            // əl ilə yazılmış ünvan yalnız bu satışa aiddir, müştərinin kartı dəyişmir
+            let typed = trimmed(at(b, "address"));
+            let extra = if typed.is_empty() { extra } else {
+                let z = detect_zone(db, &typed).await?;
+                Some(json!({ "address": typed, "address_url": first_url(&text(at(b, "address_url"))), "zone_id": z }))
+            };
+            let own = n == 0 && extra.is_none();
             let zone = if truthy(at(b, "zone_id")) { Some(num(at(b, "zone_id"))) } else { extra.as_ref().and_then(|x| x["zone_id"].as_f64()).or(cust["zone_id"].as_f64()) }.filter(|z| *z != 0.0);
             let plan = s(at(b, "plan_date"));
             let (mut driver, mut driver_name) = (None, Value::Null);
@@ -464,12 +475,16 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let o = db.row(
                 "INSERT INTO orders (client_uuid, customer_id, driver_id, zone_id, plan_date, total_amount, note, created_by, pickup, address, address_url)
                  VALUES ($1::uuid,$2::bigint,$3::uuid,$4::int,$5::date,$6::numeric,$7,$8::uuid,$9::bool,$10,$11) RETURNING id, driver_id",
-                p![s(cu).filter(|_| truthy(cu)), s(&cust["id"]), driver, zone, plan, format!("{total:.2}"), opt_text(at(b, "note")), uid, pickup,
+                p![s(cu).filter(|_| truthy(cu)), s(&cust["id"]), driver, zone, plan, format!("{total:.2}"), opt_text(at(b, "note")), uid.clone(), pickup,
                    extra.as_ref().map(|x| text(&x["address"])), extra.as_ref().map(|x| text(&x["address_url"]))]).await?.unwrap_or(Value::Null);
             for (pid, qty, price) in lines {
                 db.exec("INSERT INTO order_items (order_id, product_id, qty, unit_price) VALUES ($1::bigint,$2::int,$3::int,$4::numeric)", p![s(&o["id"]), pid, qty, price]).await?;
             }
-            if n == 0 && zone.is_some() && !truthy(&cust["zone_id"]) { db.exec("UPDATE customers SET zone_id = $1::int WHERE id = $2::bigint", p![zone, s(&cust["id"])]).await?; }
+            if paid > 0.0 {
+                db.exec("INSERT INTO payments (customer_id, order_id, collected_by, amount, method) VALUES ($1::bigint,$2::bigint,$3::uuid,$4::numeric,$5)",
+                    p![s(&cust["id"]), s(&o["id"]), uid, paid, if at(b, "method") == "transfer" { "transfer" } else { "cash" }]).await?;
+            }
+            if own && zone.is_some() && !truthy(&cust["zone_id"]) { db.exec("UPDATE customers SET zone_id = $1::int WHERE id = $2::bigint", p![zone, s(&cust["id"])]).await?; }
             merge(Some(o), vec![("driver_name", driver_name)])
         }
         // Sürücü (yalnız "deliver") öz gözləyən sifarişində günü və sayı dəyişə bilir; status, sürücü və silmə — "orders" icazəsi ilə.
@@ -482,11 +497,12 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 // çatdırılmış sifarişdə yalnız status dəyişir (ləğv və ya gözləyənə qaytarma) və çatdırmanın təsiri geri alınır
                 let Some(st) = asked else { return err(409, "Tamamlanmış sifariş dəyişdirilə bilməz"); };
                 undo_complete(db, &o).await?;
-                db.exec("UPDATE orders SET status = $1, completed_at = NULL, returned = NULL WHERE id = $2::bigint", p![st, id]).await?;
+                db.exec("UPDATE orders SET status = $1, completed_at = NULL, returned = NULL, bidon_delta = NULL WHERE id = $2::bigint", p![st, id]).await?;
                 return Ok(json!({}));
             }
             if !admin && o["status"] != "pending" { return err(409, "Sifariş artıq bağlanıb"); }
             let status = asked.map(String::from).or(s(&o["status"]));
+            if status.as_deref() == Some("cancelled") { db.exec("DELETE FROM payments WHERE order_id = $1::bigint", p![id.clone()]).await?; } // qabaqcadan alınan ödəniş də geri qayıdır
             let date = if is_date(at(b, "plan_date")) { s(at(b, "plan_date")) } else { s(&o["plan_date"]) };
             let driver = match b.get("driver_id").filter(|_| admin) { Some(d) => s(d).filter(|_| is_uuid(d)), None => s(&o["driver_id"]) };
             db.exec("UPDATE orders SET status=$1, plan_date=$2::date, driver_id=$3::uuid WHERE id=$4::bigint", p![status, date, driver, id.clone()]).await?;
@@ -523,8 +539,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             if o["status"] == "pending" { // təkrar göndərişdə (offline) ikinci dəfə tətbiq olunmur
                 let n = db.row("SELECT COALESCE(sum(i.qty), 0)::int AS n FROM order_items i JOIN products p ON p.id = i.product_id
                                 WHERE i.order_id = $1::bigint AND p.is_canister", p![s(&o["id"])]).await?.map(|r| num(&r["n"])).unwrap_or(0.0);
-                db.exec("UPDATE orders SET status = 'completed', completed_at = now(), returned = $2::int WHERE id = $1::bigint", p![s(&o["id"]), returned]).await?;
-                db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int - $2::int), last_order_at = now() WHERE id = $3::bigint",
+                // faktiki təsir saxlanır: say 0-da dayananda (qaytarılan yazılandan çox olanda) geri alma artıq bidon yaratmasın
+                db.exec("UPDATE orders SET status = 'completed', completed_at = now(), returned = $2::int,
+                           bidon_delta = (SELECT GREATEST(0, canister_count + $3::int - $2::int) - canister_count FROM customers WHERE id = orders.customer_id) WHERE id = $1::bigint", p![s(&o["id"]), returned, n]).await?;
+                db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int - $2::int), last_order_at = now(), updated_at = now() WHERE id = $3::bigint",
                     p![n, returned, s(&o["customer_id"])]).await?;
             }
             if paid > 0.0 {
@@ -592,6 +610,20 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
         "DELETE /api/expenses/:id" => { db.exec("DELETE FROM expenses WHERE id = $1::bigint", p![&c.id]).await?; json!({}) }
 
+        "POST /api/expense-templates" => {
+            let (category, amount) = (trimmed(at(b, "category")), money_or0(at(b, "amount")));
+            need(!category.is_empty() && category != "təhvil" && category.chars().count() <= 30, "Kateqoriya seçilməyib")?;
+            need((0.0..100000.0).contains(&amount), "Məbləğ səhvdir")?;
+            need(db.row("SELECT 1 AS x FROM expense_templates HAVING count(*) >= 50", p![]).await?.is_none(), "Şablon çoxdur, əvvəl köhnəsini silin")?;
+            db.row("INSERT INTO expense_templates (category, amount, note, staff_id) VALUES ($1,$2::numeric,$3,$4::uuid) RETURNING id",
+                p![category, Some(amount).filter(|a| *a > 0.0).map(|a| format!("{a:.2}")), opt_text(at(b, "note")), uid]).await?.unwrap_or(Value::Null)
+        }
+        "DELETE /api/expense-templates/:id" => { // öz şablonunu hər kəs, hamısını boss və super admin silir
+            let n = db.row("DELETE FROM expense_templates WHERE id = $1::int AND ($2::bool OR staff_id = $3::uuid) RETURNING id", p![&c.id, is_admin(u), uid]).await?;
+            if n.is_none() { return err(403, "Bu şablonu yalnız onu yaradan və ya boss silə bilər"); }
+            json!({})
+        }
+
         // Anbar. Qalıq = qəbul və düzəlişlərin cəmi − həmin məhsulun ilk qəbulundan sonra tamamlanmış satışlar
         // (ayrıca sayğac saxlanmır: sifariş ləğv olunanda və ya silinəndə qalıq özü düzəlir).
         "GET /api/stock" => {
@@ -602,32 +634,43 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                     - COALESCE((SELECT sum(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.product_id = p.id AND o.status = 'completed'
                                 AND o.completed_at >= (SELECT min(m.created_at) FROM stock_moves m WHERE m.product_id = p.id)), 0))::int AS stock
                  FROM products p WHERE p.active ORDER BY p.id", p![]).await?;
+            // collected/handed — seçilmiş dövr üzrə, left — bütün dövr üzrə təhvil verilməmiş (maşında qalan) boş bidon.
+            // Sürücüsü olmayan sətir (id = null): sürücü təyin edilməmiş satışlarda qaytarılan bidonlar.
             let drivers = db.rows(
-                "SELECT s.id, s.name,
-                   COALESCE((SELECT sum(o.returned) FROM orders o WHERE o.driver_id = s.id AND o.status = 'completed' AND o.completed_at::date >= current_date - $1::int), 0)::int AS collected,
-                   COALESCE((SELECT sum(m.qty) FROM stock_moves m WHERE m.kind = 'empties' AND m.driver_id = s.id AND m.created_at::date >= current_date - $1::int), 0)::int AS handed
-                 FROM staff s WHERE s.role = 'driver' AND s.active ORDER BY s.name", p![days]).await?;
+                "WITH o AS (SELECT driver_id, sum(returned) AS total, sum(returned) FILTER (WHERE completed_at::date >= current_date - $1::int) AS n FROM orders WHERE status = 'completed' AND returned > 0 GROUP BY 1),
+                      m AS (SELECT driver_id, sum(qty) AS total, sum(qty) FILTER (WHERE created_at::date >= current_date - $1::int) AS n FROM stock_moves WHERE kind = 'empties' AND qty > 0 GROUP BY 1),
+                      w AS (SELECT id, name FROM staff WHERE role = 'driver' AND active UNION SELECT s.id, s.name FROM staff s JOIN o ON o.driver_id = s.id UNION SELECT NULL, 'Sürücüsüz satışlar' FROM o WHERE driver_id IS NULL)
+                 SELECT w.id, w.name, COALESCE(o.n, 0)::int AS collected, COALESCE(m.n, 0)::int AS handed, (COALESCE(o.total, 0) - COALESCE(m.total, 0))::int AS left
+                 FROM w LEFT JOIN o ON o.driver_id IS NOT DISTINCT FROM w.id LEFT JOIN m ON m.driver_id IS NOT DISTINCT FROM w.id ORDER BY w.id IS NULL, w.name", p![days]).await?;
             let moves = db.rows(
                 "SELECT m.id, m.kind, m.qty, COALESCE(m.note, '') AS note, m.created_at, p.name AS product, d.name AS driver, s.name AS staff
                  FROM stock_moves m LEFT JOIN products p ON p.id = m.product_id LEFT JOIN staff d ON d.id = m.driver_id LEFT JOIN staff s ON s.id = m.staff_id
                  ORDER BY m.created_at DESC, m.id DESC LIMIT 60", p![]).await?;
-            let empties = db.row("SELECT COALESCE(sum(qty), 0)::int AS n FROM stock_moves WHERE kind = 'empties'", p![]).await?.map(|r| r["n"].clone()).unwrap_or(json!(0));
-            json!({ "products": products, "drivers": drivers, "moves": moves, "empties": empties })
+            let empties = db.row("SELECT COALESCE(sum(qty), 0)::int AS n FROM stock_moves WHERE product_id IS NULL", p![]).await?.map(|r| r["n"].clone()).unwrap_or(json!(0));
+            let out = db.row("SELECT COALESCE(sum(canister_count), 0)::int AS n FROM customers WHERE active", p![]).await?.map(|r| r["n"].clone()).unwrap_or(json!(0));
+            json!({ "products": products, "drivers": drivers, "moves": moves, "empties": empties, "at_customers": out })
         }
-        // in — mal qəbulu (+); adjust — sayım düzəlişi (±, yalnız admin); empties — sürücünün təhvil verdiyi boş bidon
+        // in — mal qəbulu (+); adjust — sayım düzəlişi (±, yalnız admin); empties — boş bidon: + sürücünün təhvil verdiyi
+        // (driver_id boş ola bilər: sürücüsüz satış), − zavoda/doluma göndərilən. Məhsulsuz adjust (empties: true) — boş bidonun sayım düzəlişi
         "POST /api/stock" => {
             let (kind, qty, cu) = (text(at(b, "kind")), parse_int(at(b, "qty")).unwrap_or(0), at(b, "client_uuid"));
             need(!truthy(cu) || is_uuid(cu), "client_uuid səhvdir")?;
-            need(qty != 0 && qty.abs() < 100000 && (qty > 0 || kind == "adjust"), "Say səhvdir")?;
+            need(qty != 0 && qty.abs() < 100000 && (qty > 0 || kind == "adjust" || (kind == "empties" && !truthy(at(b, "driver_id")))), "Say səhvdir")?;
             let (product, driver) = match kind.as_str() {
                 "in" | "adjust" => {
                     if kind == "adjust" && !is_admin(u) { return err(403, "Düzəlişi yalnız boss və super admin edir"); }
+                    if kind == "adjust" && truthy(at(b, "empties")) { (None, None) } else {
                     need(db.row("SELECT 1 AS x FROM products WHERE id = $1::int", p![num(at(b, "product_id"))]).await?.is_some(), "Məhsul seçilməyib")?;
-                    (Some(fmt(num(at(b, "product_id")))), None)
+                    (Some(fmt(num(at(b, "product_id")))), None) }
                 }
                 "empties" => {
-                    need(is_uuid(at(b, "driver_id")), "Sürücü seçilməyib")?;
-                    (None, s(at(b, "driver_id")))
+                    let drv = at(b, "driver_id");
+                    need(!truthy(drv) || is_uuid(drv), "Sürücü səhvdir")?;
+                    if qty < 0 {
+                        let have = db.row("SELECT COALESCE(sum(qty), 0)::int AS n FROM stock_moves WHERE product_id IS NULL", p![]).await?.map(|r| num(&r["n"])).unwrap_or(0.0);
+                        need(have + qty as f64 >= 0.0, "Anbarda bu qədər boş bidon yoxdur")?;
+                    }
+                    (None, s(drv).filter(|_| truthy(drv)))
                 }
                 _ => return err(400, "Növ səhvdir"),
             };

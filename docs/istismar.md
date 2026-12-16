@@ -99,7 +99,8 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - **Anbardar** rolu (`warehouse`) yalnız Anbar bölməsini görür; boss və super admin də anbarı tam görür. İstənilən işçiyə "Anbar" icazəsi ayrıca verilə bilər.
 - **Mal qəbulu** qalığı artırır. **Satış tamamlananda** qalıq özü azalır; sifariş ləğv olunanda və ya silinəndə geri qayıdır. Qalıq hər məhsulun ilk qəbulundan sonrakı satışlara görə hesablanır, ona görə işə başlamazdan əvvəl anbardakı faktiki sayı "Mal qəbulu" kimi yazın.
 - **Sayım düzəlişi** (məhsula toxunub faktiki qalığı yazmaq) və səhv hərəkətin silinməsi — yalnız boss/super admin.
-- **Boş bidon qəbulu:** anbardar sürücünün təhvil verdiyi sayı yazır. Cədvəl hər sürücü üçün müştərilərdən götürdüyünü (çatdırmada yazılan "qaytarılan bidon"), anbara verdiyini və fərqi göstərir (bu gün / 7 gün / 30 gün).
+- **Boş bidon qəbulu:** anbardar sürücünün təhvil verdiyi sayı yazır. Cədvəl hər sürücü üçün müştərilərdən götürdüyünü (çatdırmada yazılan "qaytarılan bidon"), anbara verdiyini göstərir (bu gün / 7 gün / 30 gün). Sağdakı rəqəm bütün dövr üzrə hələ təhvil verilməmiş bidondur (1.6.0). "Sürücüsüz satışlar" sətri sürücü təyin edilməmiş satışların bidonlarıdır.
+- **Boş bidon göndər** (1.6.0): doluma və ya zavoda gedən boş bidon anbar qalığından çıxılır; qalıqdan çox göndərmək olmur. Boss "Qalıq" siyahısında boş bidonun sayını da düzəldə bilir.
 - Anbar yalnız onlayn işləyir (oflayn növbə yoxdur).
 
 ## Müştərinin bir neçə ünvanı (1.4.0)
@@ -129,6 +130,14 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Ayrıca giriş yoxdur: panel `POST /api/panel/session` ilə 12 saatlıq açar alır. Hər panel istifadəçisi üçün "İşçilər"də `sayt:<id>` loginli satıcı hesabı yaranır (parolsuz, birbaşa giriş mümkün deyil); satış və kassa onun adına yazılır.
 - Hüquqları boss "İşçilər"dən dəyişir; hesab söndürülsə və ya silinsə paneldə satış bölməsi bağlanır. İşçi, məhsul, qiymət və parametrlər yalnız boss/super hesabındadır.
 - Yeni satışda "Yeni müştəri yarat" düyməsi: yaradılan müştəri satışa özü düşür.
+
+## Yeni satış, xərc şablonu, bidon hesabı (1.6.0)
+- Yeni satış bir ekrandadır. Müştəri xanasına yazılan ad siyahıdan seçilməsə yeni müştəri yaranır; eyni telefon varsa mövcud müştəri təklif olunur.
+- Dəyişdirilən ünvan yalnız həmin satışa yazılır (`orders.address`). Telefon, bidon sayı və kartda boş olan ünvan müştərinin kartına düşür.
+- "İndi ödənilən məbləğ" satışı yazan adamın kassasına düşür (`payments.order_id`), sürücü yalnız qalanı alır. Satış ləğv ediləndə və ya silinəndə bu ödəniş də silinir.
+- Xərc şablonları `expense_templates` cədvəlindədir, hamı üçün ortaqdır; silmək — yaradan adam və ya boss.
+- Müştərinin bidonu = əvvəlki + satılan − qaytarılan (0-dan aşağı düşmür). Faktiki dəyişmə `orders.bidon_delta`-da saxlanır və ləğvdə eynisi geri alınır. Çatdırma `updated_at`-i də yeniləyir ki, köhnə açıq kart bidon sayının üstünə yazmasın.
+- Yerləşdirəndə `./xanliqlar-server --init` lazımdır (yeni cədvəl və sütun).
 
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.

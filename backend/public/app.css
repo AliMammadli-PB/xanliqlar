@@ -617,3 +617,15 @@ button.st:active{background:var(--sunken)}
 .embed #app{max-width:none;box-shadow:none}
 .embed #app>.nav,.embed #app>.nav.deep{display:none!important}
 @media(min-width:1000px){.embed #app{grid-template:"top" auto "off" auto "body" minmax(0,1fr) "foot" auto / minmax(0,1fr)}}
+
+/* yeni satış: telefonda bir sütun; geniş ekranda solda məhsullar, sağda müştəri və ödəniş */
+.sale{display:grid;grid-template-columns:minmax(0,1fr)}
+.sale-hits{margin:0 0 10px!important;border-radius:var(--r);box-shadow:inset 0 0 0 1px var(--line-strong);columns:auto!important;overflow:hidden}
+.stepper input{width:52px;height:38px;border:0;border-radius:10px;background:transparent;text-align:center;font-size:16px;font-weight:600;appearance:textfield;-moz-appearance:textfield}
+.stepper input::-webkit-inner-spin-button{display:none}
+.field textarea{resize:vertical;font-family:inherit;line-height:1.35}
+@media(min-width:1000px){
+  .sale{grid-template:"b a" auto "b c" 1fr / minmax(0,1fr) minmax(320px,400px);column-gap:28px;align-items:start}
+  .sale-a{grid-area:a}.sale-b{grid-area:b}.sale-c{grid-area:c}
+}
+button.chip{font:inherit;font-size:13.5px}

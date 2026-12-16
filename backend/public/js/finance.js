@@ -78,19 +78,34 @@ views.expense = X => {
   const E = X.edit, cats = expCats();
   X.cat = X.cat ?? (E ? E.title : X.hand ? 'təhvil' : cats[0]); X.uuid = X.uuid ?? uuid();
   const hand = X.cat === 'təhvil', admin = P().admin && !hand;
+  const tpls = E || hand ? [] : S.boot.expense_templates || [], tpl = tpls.find(t => t.id === X.tpl);
+  const reboot = async () => { S.boot = await get('bootstrap'); };
   const redraw = () => { const a = $('#eamount').value, n = $('#enote').value; render(); $('#eamount').value = a; $('#enote').value = n; };
   const setCats = async list => { await send('PUT', 'settings', { expense_cats: list }); S.boot = await get('bootstrap', true); };
   page({
     title: E ? (hand ? 'Təhvili düzəlt' : 'Xərci düzəlt') : hand ? 'Şirkətə təhvil ver' : 'Xərc əlavə et',
-    body: `<h2 class="group">Kassa əməliyyatı</h2>
+    body: `${E || hand ? '' : `<h2 class="group">Şablonlar</h2>
+      ${tpls.length ? `<div class="chips wrap" style="margin:0 0 10px">${tpls.map(t => `<button type="button" class="chip ${X.tpl === t.id ? 'on' : ''}" data-act="tpl" data-arg="${t.id}">${esc([t.note || t.category, +t.amount ? m(t.amount) : ''].filter(Boolean).join(' · '))}</button>`).join('')}</div>` : '<p class="hint">Tez-tez yazılan xərci aşağıda doldurub şablon kimi saxlayın — növbəti dəfə bir toxunuşla dolacaq.</p>'}
+      ${tpl && (P().admin || tpl.staff_id === U().id) ? `<button type="button" class="btn ghost sm" data-act="deltpl" style="margin-bottom:10px">${ic('close', 'sm')}Seçilmiş şablonu sil</button>` : ''}`}
+      <h2 class="group">Kassa əməliyyatı</h2>
       ${hand ? '' : `<div class="chips wrap" style="margin:0 0 12px">${[...new Set([...cats, X.cat])].map(c => `<span class="chip ${X.cat === c ? 'on' : ''}" data-act="cat" data-arg="${esc(c)}">${esc(c)}</span>`).join('')}</div>`}
       ${admin ? `<div class="row2" style="margin:-4px 0 12px"><button class="btn ghost sm" data-act="addcat">${ic('plus', 'sm')}Yeni kateqoriya</button><button class="btn ghost sm" data-act="delcat">«${esc(X.cat)}» sil</button></div>` : ''}
       ${field('coin', 'Məbləğ (₼)', inp('eamount', E ? E.amount : X.hand && X.balance > 0 ? X.balance : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
       ${field('note', 'Qeyd', inp('enote', E ? E.sub : '', 'placeholder="İstəyə görə"'))}
+      ${E || hand ? '' : `<button type="button" class="btn ghost sm" data-act="savetpl">${ic('plus', 'sm')}Şablon kimi saxla</button>`}
       ${E ? `<button class="btn danger" style="margin-top:10px" data-act="del">${hand ? 'Təhvili sil' : 'Xərci sil'}</button>` : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
     a: {
       cat: v => { X.cat = v; redraw(); },
+      tpl: v => { const t = tpls.find(x => x.id === +v); X.tpl = t.id; X.cat = t.category; render(); $('#eamount').value = +t.amount || ''; $('#enote').value = t.note; if (!+t.amount) $('#eamount').focus(); },
+      savetpl: (_, el) => busy(el, async () => {
+        const amount = parseFloat(val('eamount') || '0');
+        if (!(amount >= 0)) return toast('Məbləğ səhvdir');
+        if (tpls.some(t => t.category === X.cat && +t.amount === amount && t.note === val('enote'))) return toast('Belə şablon artıq var');
+        const r = await send('POST', 'expense-templates', { category: X.cat, amount, note: val('enote') });
+        await reboot(); X.tpl = r.id; redraw(); toast('Şablon saxlanıldı');
+      }),
+      deltpl: async () => { if (!await ask('Şablon silinsin?', 'Yazılmış xərclər dəyişmir.', 'Sil', true)) return; await send('DELETE', 'expense-templates/' + tpl.id); await reboot(); X.tpl = null; redraw(); },
       addcat: async () => { const n = await askText('Yeni kateqoriya'); if (!n) return; if (!cats.includes(n)) await setCats([...cats, n]); X.cat = n; redraw(); },
       delcat: async () => {
         if (!cats.includes(X.cat)) return toast('Bu kateqoriya artıq siyahıda yoxdur');
@@ -120,19 +135,19 @@ views.stock = async (_, current) => {
   if (!current()) return;
   const admin = P().admin, total = r.products.reduce((s, p) => s + p.stock, 0);
   const move = x => x.kind === 'empties'
-    ? [ic('rotate', 'sm'), `Boş bidon — ${x.driver || 'sürücü'}`, `+${x.qty}`]
-    : [ic(x.kind === 'in' ? 'box' : 'edit', 'sm'), `${x.kind === 'in' ? 'Mal qəbulu' : 'Sayım düzəlişi'} — ${x.product || ''}`, (x.qty > 0 ? '+' : '−') + Math.abs(x.qty)];
+    ? [ic('rotate', 'sm'), x.qty < 0 ? 'Boş bidon göndərildi' : `Boş bidon — ${x.driver || 'sürücüsüz'}`, (x.qty > 0 ? '+' : '−') + Math.abs(x.qty)]
+    : [ic(x.kind === 'in' ? 'box' : 'edit', 'sm'), `${x.kind === 'in' ? 'Mal qəbulu' : 'Sayım düzəlişi'} — ${x.product || 'Boş bidon'}`, (x.qty > 0 ? '+' : '−') + Math.abs(x.qty)];
   page({
     title: 'Anbar',
-    body: `${hero('Anbarda satışa hazır', `${num(total)}<small>ədəd</small>`, { stats: [['Anbardakı boş bidon', r.empties]] })}
-      <div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="recv">${ic('plus', 'sm')}Mal qəbulu</button><button class="btn ghost sm" data-act="emp">${ic('rotate', 'sm')}Boş bidon qəbulu</button></div>
+    body: `${hero('Anbarda satışa hazır', `${num(total)}<small>ədəd</small>`, { stats: [['Anbardakı boş bidon', r.empties], ['Müştərilərdə', r.at_customers], ['Sürücülərdə', r.drivers.reduce((s, d) => s + Math.max(0, d.left), 0)]] })}
+      <div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="recv">${ic('plus', 'sm')}Mal qəbulu</button><button class="btn ghost sm" data-act="emp">${ic('rotate', 'sm')}Boş bidon qəbulu</button><button class="btn ghost sm" data-act="out">${ic('truck', 'sm')}Boş bidon göndər</button></div>
       <div class="sec"><h2>Qalıq</h2></div>
-      <div class="card list">${r.products.map(p => lrow(ic('drop', 'sm'), p.name, p.tracked ? 'Satış tamamlananda azalır' : 'Hələ qəbul yazılmayıb', `<span class="rt num">${p.stock} ədəd</span>`, admin ? 'adjust' : '', p.id)).join('')}</div>
+      <div class="card list">${r.products.map(p => lrow(ic('drop', 'sm'), p.name, p.tracked ? 'Satış tamamlananda azalır' : 'Hələ qəbul yazılmayıb', `<span class="rt num">${p.stock} ədəd</span>`, admin ? 'adjust' : '', p.id)).join('')}${lrow(ic('rotate', 'sm'), 'Boş bidon', 'Sürücülər təhvil verəndə artır, doluma göndəriləndə azalır', `<span class="rt num">${r.empties} ədəd</span>`, admin ? 'adjemp' : '', '')}</div>
       ${admin ? '<p class="hint">Sayım fərqi varsa məhsula toxunub faktiki qalığı yazın.</p>' : ''}
       <div class="sec"><h2>Sürücülərin boş bidonları</h2></div>
       <div class="chips" style="margin-top:0">${STOCK_DAYS.map(([d, l]) => `<span class="chip ${SV.days === d ? 'on' : ''}" data-act="days" data-arg="${d}">${l}</span>`).join('')}</div>
-      <div class="card list">${r.drivers.map(d => { const diff = d.collected - d.handed; return lrow(ic('truck', 'sm'), d.name, `Müştəridən götürüb ${d.collected} · anbara verib ${d.handed}`,
-        `<span class="rt num">${diff > 0 ? `${diff} əskik` : diff < 0 ? `${-diff} artıq` : 'tam'}</span>`, 'empd', d.id, diff ? '' : 'on'); }).join('') || empty('truck', 'Sürücü yoxdur')}</div>
+      <div class="card list">${r.drivers.map(d => { return lrow(ic('truck', 'sm'), d.name, `Müştəridən götürüb ${d.collected} · anbara verib ${d.handed}`,
+        `<span class="rt num">${d.left > 0 ? `${d.left} təhvil verməyib` : d.left < 0 ? `${-d.left} artıq` : 'tam'}</span>`, 'empd', d.id ?? '', d.left ? '' : 'on'); }).join('') || empty('truck', 'Sürücü yoxdur')}</div>
       <div class="sec"><h2>Hərəkətlər</h2></div>
       <div class="card list">${r.moves.map(x => { const [i, t, q] = move(x); return lrow(i, t, `${x.note ? x.note + ' · ' : ''}${x.staff || ''} · ${tlabel(x.created_at)}`, `<span class="rt num">${q}</span>`, admin ? 'del' : '', x.id); }).join('')
         || empty('box', 'Anbar hərəkəti yoxdur', 'Mal qəbulu və boş bidon təhvilləri burada sıralanacaq.')}</div>
@@ -140,6 +155,7 @@ views.stock = async (_, current) => {
     a: {
       recv: () => go('stockForm', { kind: 'in', products: r.products }),
       emp: () => go('stockForm', { kind: 'empties' }), empd: id => go('stockForm', { kind: 'empties', driver: id }),
+      out: () => go('stockForm', { kind: 'empties', out: true, have: r.empties }), adjemp: () => go('stockForm', { kind: 'adjust', empties: true, have: r.empties }),
       adjust: id => go('stockForm', { kind: 'adjust', products: r.products, product: +id }),
       days: v => { SV.days = +v; render(); },
       del: async id => { const x = r.moves.find(m => String(m.id) === id), [, t, q] = move(x); if (await ask('Hərəkət silinsin?', `${t}: ${q}. Qalıq əvvəlki halına qayıdır.`, 'Sil', true)) { await send('DELETE', 'stock/' + id); toast('Silindi'); render(); } },
@@ -148,11 +164,11 @@ views.stock = async (_, current) => {
 };
 views.stockForm = X => {
   X.uuid = X.uuid ?? uuid();
-  const emp = X.kind === 'empties', adj = X.kind === 'adjust', cur = () => X.products.find(p => p.id === +val('sprod'))?.stock ?? 0;
+  const emp = X.kind === 'empties', adj = X.kind === 'adjust', cur = () => X.empties ? X.have : X.products.find(p => p.id === +val('sprod'))?.stock ?? 0;
   page({
-    title: emp ? 'Boş bidon qəbulu' : adj ? 'Sayım düzəlişi' : 'Mal qəbulu',
-    body: `<h2 class="group">${emp ? 'Sürücü anbara təhvil verir' : adj ? 'Anbarda faktiki sayılan' : 'Anbara daxil olan mal'}</h2>
-      ${emp ? field('truck', 'Sürücü', sel('sdrv', S.boot.drivers, X.driver, 'Sürücü seçin'), chev)
+    title: X.out ? 'Boş bidon göndər' : emp ? 'Boş bidon qəbulu' : adj ? 'Sayım düzəlişi' : 'Mal qəbulu',
+    body: `<h2 class="group">${X.out ? `Doluma və ya zavoda gedən (anbarda ${X.have} ədəd var)` : emp ? 'Sürücü anbara təhvil verir' : adj ? 'Anbarda faktiki sayılan' : 'Anbara daxil olan mal'}</h2>
+      ${X.out || X.empties ? '' : emp ? field('truck', 'Sürücü', sel('sdrv', S.boot.drivers, X.driver, 'Sürücüsüz (müştəri özü gətirib)'), chev)
         : field('drop', 'Məhsul', sel('sprod', X.products, X.product ?? X.products[0]?.id), chev)}
       ${field('box', emp ? 'Boş bidon sayı' : adj ? 'Faktiki qalıq (ədəd)' : 'Say (ədəd)', inp('sqty', '', 'type="number" inputmode="numeric" min="0" step="1"'))}
       ${field('note', 'Qeyd', inp('snote', '', 'placeholder="İstəyə görə"'))}
@@ -162,10 +178,10 @@ views.stockForm = X => {
       save: (_, el) => busy(el, async () => {
         const n = parseInt(val('sqty'), 10);
         if (!(n >= 0) || (!adj && !n)) return toast('Sayı daxil edin');
-        if (emp && !val('sdrv')) return toast('Sürücü seçin');
-        const qty = adj ? n - cur() : n;
+        if (X.out && n > X.have) return toast(`Anbarda ${X.have} boş bidon var`);
+        const qty = adj ? n - cur() : X.out ? -n : n;
         if (!qty) return toast('Qalıq onsuz da belədir');
-        await send('POST', 'stock', { client_uuid: X.uuid, kind: X.kind, qty, note: val('snote'), ...(emp ? { driver_id: val('sdrv') } : { product_id: +val('sprod') }) });
+        await send('POST', 'stock', { client_uuid: X.uuid, kind: X.kind, qty, note: val('snote'), ...(X.empties ? { empties: true } : X.out ? {} : emp ? { driver_id: val('sdrv') || null } : { product_id: +val('sprod') }) });
         haptic(1); toast('Yazıldı'); back();
       }),
     },

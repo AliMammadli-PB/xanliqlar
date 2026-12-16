@@ -175,8 +175,9 @@ function applyLocal(op) {
     const driverId = b.driver_id || (U().role === 'driver' ? U().id : null);
     snap.orders.push({ id: +op.tmp, customer_id: c.id, driver_id: driverId, zone_id: b.zone_id ? +b.zone_id : c.zone_id, plan_date: b.plan_date, status: 'pending',
       total_amount: round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0)), note: b.note || null, completed_at: null, customer_name: c.name, phone: c.phone,
-      address: b.address_n ? c.addresses?.[b.address_n - 1]?.address : c.address, address_url: b.address_n ? c.addresses?.[b.address_n - 1]?.address_url : c.address_url, canister_count: c.canister_count, debt: c.debt,
-      driver_name: S.boot.drivers.find(d => d.id === driverId)?.name || (driverId === U().id ? U().name : null), items, paid: 0, pickup: !!b.pickup, local: true });
+      address: b.address || (b.address_n ? c.addresses?.[b.address_n - 1]?.address : c.address), address_url: b.address ? b.address_url : b.address_n ? c.addresses?.[b.address_n - 1]?.address_url : c.address_url, canister_count: c.canister_count, debt: c.debt,
+      driver_name: S.boot.drivers.find(d => d.id === driverId)?.name || (driverId === U().id ? U().name : null), items, paid: +b.paid || 0, pickup: !!b.pickup, local: true });
+    if (+b.paid) { c.debt = round2(+c.debt - +b.paid); debtTo(c); cash('in', c.name, b.method || 'cash', +b.paid, b.method !== 'transfer'); }
   } else if ((m = /^orders\/(-?\d+)\/complete$/.exec(op.path))) {
     const o = snap?.orders.find(x => x.id === +m[1]), paid = +b.paid || 0;
     op.label = `Çatdırma · ${o?.customer_name || 'sifariş #' + m[1]}`;
@@ -281,7 +282,7 @@ async function liveOrder() {
 }
 function onData(e) {
   clearTimeout(onData.t);
-  onData.boot = onData.boot || /^(zones|products|staff|settings)/.test(e.path);
+  onData.boot = onData.boot || /^(zones|products|staff|settings|expense-templates)/.test(e.path);
   onData.t = setTimeout(async () => {
     if (onData.boot) { onData.boot = false; S.boot = await get('bootstrap').catch(() => S.boot); }
     liveRefresh(); if (/^orders|^payments/.test(e.path)) liveOrder(); syncNotices(); syncDown();

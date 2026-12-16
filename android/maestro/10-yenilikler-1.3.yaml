@@ -8,27 +8,23 @@ appId: az.xanliqlar.app
 - tapOn: "Sifarişlər"
 - tapOn: ".*Yeni.*"
 - extendedWaitUntil:
-    visible: ".*Müştəri seçin.*"
+    visible: ".*Cəm qiymət.*"
     timeout: 10000
-- tapOn: ".*Müştəri seçin.*"
-- tapOn: ".*Yeni müştəri.*"
-- tapOn: ".*Ad, soyad.*"
-- inputText: "Maestro Test"
-- hideKeyboard
-- tapOn: ".*Yadda saxla.*"
-- extendedWaitUntil:
-    visible: ".*Maestro Test.*"
-    timeout: 10000
-- assertVisible: ".*Yekun.*"
 - tapOn:
-    point: "54%,43%"   # "qiymət" düyməsi (sahə bir əlçatanlıq düyünüdür, mətnlə tapılmır)
+    point: "48%,35%"   # "qiymət" düyməsi (sahə bir əlçatanlıq düyünüdür, mətnlə tapılmır)
 - extendedWaitUntil:
     visible: ".*Su 19 lt — qiymət.*"
     timeout: 5000
 - eraseText
 - inputText: "4"
 - tapOn: "Saxla"
-- assertVisible: ".*xüsusi qiymət.*"
+- assertVisible: ".*xüsusi.*"
+- tapOn: ".*Ad və ya telefon yazın.*"
+- inputText: "Maestro Test"
+- hideKeyboard
+- extendedWaitUntil:
+    visible: ".*yeni müştəri kimi yaradılacaq.*"
+    timeout: 10000
 - takeScreenshot: 50-sifaris-qiymet
 - back
 - tapOn: "Daha çox"
@@ -39,4 +35,5 @@ appId: az.xanliqlar.app
 - tapOn: ".*Cibdə olan pul.*"
 - tapOn: ".*Xərc əlavə et.*"
 - assertVisible: ".*Yeni kateqoriya.*"
+- assertVisible: ".*Şablon kimi saxla.*"
 - takeScreenshot: 51-xerc

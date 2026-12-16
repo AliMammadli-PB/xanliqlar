@@ -204,3 +204,14 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS address_url text;
 -- v1.5.0: köhnə admin paneldən köçürülən zəng qeydləri (source_key təkrar idxalın qarşısını alır; by_name — köhnə paneldəki əməkdaş)
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS source_key text UNIQUE;
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS by_name text;
+
+-- v1.6.0: xərc şablonları (hamı üçün ortaq); bidon_delta — çatdırmanın müştərinin bidon sayına faktiki təsiri (geri alanda eynisi çıxılır)
+CREATE TABLE IF NOT EXISTS expense_templates (
+  id         serial PRIMARY KEY,
+  category   text NOT NULL,
+  amount     numeric(12,2) CHECK (amount > 0),
+  note       text,
+  staff_id   uuid REFERENCES staff(id),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS bidon_delta integer;

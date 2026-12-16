@@ -58,7 +58,8 @@ views.noticeOrder = async (id, current) => {
 
 views.order = o => {
   const st = ostatus(o), canisters = (o.items || []).filter(i => i.is_canister).reduce((s, i) => s + i.qty, 0);
-  const oldDebt = Math.max(0, st === 'pending' ? o.debt : o.debt - o.total_amount + o.paid);
+  const oldDebt = round2(Math.max(0, st === 'pending' ? +o.debt + +o.paid : o.debt - o.total_amount + o.paid)); // gözləyən satışda o.paid — qabaqcadan alınan pul, borcdan artıq çıxılıb
+  const rest = round2(Math.max(0, o.total_amount - o.paid)), due = round2(rest + oldDebt);
   const X = views.order.x = views.order.x?.id === o.id ? views.order.x : { id: o.id, returned: o.pickup && !canisters ? o.canister_count || 1 : canisters, method: 'cash',
     date: o.plan_date, driver: o.driver_id || '', prices: {}, items: Object.fromEntries((o.items || []).map(i => [i.product_id, i.qty])) };
   const pending = st === 'pending', can = P(), mine = can.deliver || can.orders;
@@ -77,7 +78,8 @@ views.order = o => {
         ${(o.items || []).map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('') || (o.pickup ? '<div class="line"><span class="k">Satışsız tapşırıq</span><span class="v">Boş bidon götürmə</span></div>' : '')}
         ${pending && (canisters || o.pickup) ? `<div class="line"><span class="k">${canisters ? 'Boş bidon qaytarıldı' : 'Götürülən boş bidon'}</span><span class="stepper"><button data-act="ret" data-arg="-1">−</button><b class="num">${X.returned}</b><button data-act="ret" data-arg="1">+</button></span></div>` : ''}
         ${oldDebt ? `<div class="line"><span class="k">Köhnə borc</span><span class="v debt num">+${m(oldDebt)}</span></div>` : ''}
-        <div class="total"><span class="k">${pending ? 'Ödəniləcək' : 'Sifariş məbləği'}</span><span class="v num">${m(pending ? o.total_amount + oldDebt : o.total_amount)}</span></div>
+        ${pending && +o.paid ? `<div class="line"><span class="k">Qabaqcadan ödənilib</span><span class="v num">−${m(o.paid)}</span></div>` : ''}
+        <div class="total"><span class="k">${pending ? 'Ödəniləcək' : 'Sifariş məbləği'}</span><span class="v num">${m(pending ? due : o.total_amount)}</span></div>
         ${!pending && st !== 'cancelled' ? `<div class="line" style="margin-top:8px"><span class="k">Ödənilib</span><span class="v num">${m(o.paid)}</span></div>
           ${can.orders && o.paid_by ? `<div class="line"><span class="k">Ödənişi qəbul edən</span><span class="v">${esc(o.paid_by)}</span></div>` : ''}
           ${o.returned != null ? `<div class="line"><span class="k">Qaytarılan boş bidon</span><span class="v num">${o.returned}</span></div>` : ''}` : ''}
@@ -85,10 +87,10 @@ views.order = o => {
       ${o.note ? `<div class="card"><div class="kv"><span>Qeyd</span><b>${esc(o.note)}</b></div></div>` : ''}
       ${pending && mine ? `
         <h2 class="group">Ödəniş</h2>
-        ${field('coin', 'Alınan məbləğ (₼)', inp('paid', X.paid ?? o.total_amount, 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+        ${field('coin', 'Alınan məbləğ (₼)', inp('paid', X.paid ?? rest, 'type="number" inputmode="decimal" min="0" step="0.01"'))}
         <div class="chips wrap" style="margin:0 0 10px">
-          <span class="chip" data-act="amt" data-arg="${o.total_amount}">Sifariş: ${m(o.total_amount)}</span>
-          ${oldDebt ? `<span class="chip" data-act="amt" data-arg="${o.total_amount + oldDebt}">Borcla: ${m(o.total_amount + oldDebt)}</span>` : ''}
+          <span class="chip" data-act="amt" data-arg="${rest}">Sifariş: ${m(rest)}</span>
+          ${oldDebt ? `<span class="chip" data-act="amt" data-arg="${due}">Borcla: ${m(due)}</span>` : ''}
           <span class="chip" data-act="amt" data-arg="0">Borc kimi yaz</span></div>
         <div class="seg">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<button type="button" class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}" aria-pressed="${X.method === k}">${l}</button>`).join('')}</div>
         <h2 class="group">Dəyişiklik</h2>
@@ -124,7 +126,7 @@ views.order = o => {
       }),
       cancel: async () => {
         const done = st === 'completed';
-        if (!await ask('Sifariş ləğv edilsin?', done ? `Çatdırma geri qaytarılacaq${o.paid ? `, ${m(o.paid)} ödəniş silinəcək` : ''}. Sifarişi sonra bərpa etmək olar.` : 'Sifarişi sonra bərpa etmək olar.', 'Ləğv et', true)) return;
+        if (!await ask('Sifariş ləğv edilsin?', done ? `Çatdırma geri qaytarılacaq${o.paid ? `, ${m(o.paid)} ödəniş silinəcək` : ''}. Sifarişi sonra bərpa etmək olar.` : `${+o.paid ? `Qabaqcadan alınan ${m(o.paid)} ödəniş silinəcək. ` : ''}Sifarişi sonra bərpa etmək olar.`, 'Ləğv et', true)) return;
         await send('PUT', `orders/${o.id}`, { status: 'cancelled' }); views.order.x = null; back();
       },
       del: async () => {
@@ -136,72 +138,132 @@ views.order = o => {
   });
 };
 
+// Yeni satış: hamısı bir ekranda. Müştəri yazıla-yazıla axtarılır; siyahıdan seçilməsə, yazılan ad yeni müştəri kimi yaradılır.
+// Əl ilə dəyişdirilən ünvan yalnız bu satışa yazılır; telefon, bidon sayı və boş ünvan müştərinin kartına da düşür.
 views.newOrder = N => {
-  if (N.addNew) { // "Yeni müştəri" formasından qayıdış
-    const cu = views.custForm.last; N.addNew = false; views.custForm.last = null;
-    if (cu?.id) { N.customer = cu; N.zone = undefined; N.prices = {}; }
-  }
   N.items = N.items ?? Object.fromEntries(S.boot.products.filter(p => p.active).map((p, i) => [p.id, i === 0 ? 1 : 0]));
-  N.date = N.date ?? today(); N.driver = N.driver ?? ''; N.note = N.note ?? ''; N.prices = N.prices ?? {};
-  const c = N.customer, prods = S.boot.products.filter(p => p.active);
-  const pr = p => priceOf(p, c, N.prices), total = prods.reduce((s, p) => s + pr(p) * (N.items[p.id] || 0), 0);
-  const keep = () => { if ($('#ndate')) { N.date = val('ndate'); N.note = val('nnote'); N.pickup = $('#npick').checked; if ($('#ndriver')) N.driver = val('ndriver'); if ($('#nzone')) N.zone = val('nzone'); } };
-  if (c && N.addrFor !== c.id) { N.addrFor = c.id; N.addr = 0; }
-  if (c && N.zone === undefined) N.zone = c.zone_id || '';
+  N.date = N.date ?? today(); N.driver = N.driver ?? ''; N.note = N.note ?? ''; N.prices = N.prices ?? {}; N.method = N.method ?? 'cash'; N.paid = N.paid ?? '';
+  const c = N.customer, prods = S.boot.products.filter(p => p.active), edit = P().customers_edit;
+  const addrs = c ? [{ address: c.address, address_url: c.address_url, zone_id: c.zone_id }, ...(c.addresses || [])] : [];
+  const useAddr = i => { const a = addrs[i] || {}; Object.assign(N, { addr: i, address: a.address || '', url: a.address_url || '', zone: a.zone_id || '' }); };
+  const cphone = phones(c?.phone).map(ph).join(', ');
+  if (N.filled !== (c?.id ?? 0)) { // müştəri seçiləndə (və ya dəyişəndə) xanalar kartdan dolur
+    N.filled = c?.id ?? 0; N.phone = cphone; N.can = c?.canister_count ?? 0; useAddr(0);
+  }
+  const pr = p => priceOf(p, c, N.prices), total = () => N.pickup ? 0 : round2(prods.reduce((s, p) => s + pr(p) * (N.items[p.id] || 0), 0));
+  const keep = () => {
+    if (!$('#ndate')) return;
+    Object.assign(N, { date: val('ndate'), note: val('nnote'), pickup: $('#npick').checked, phone: val('nphone'), address: val('naddr'), url: val('nurl'), can: val('ncan'), zone: val('nzone') });
+    if ($('#ncust')) N.name = val('ncust');
+    if ($('#npaid')) N.paid = val('npaid');
+    if ($('#ndriver')) N.driver = val('ndriver');
+  };
+  const ro = edit ? '' : 'readonly';
   page({
-    title: 'Yeni sifariş',
-    body: `
-      <h2 class="group">Müştəri</h2>
-      <div data-act="pick">${field('user', 'Müştəri', `<b>${c ? `${esc(c.name)} · ${c.id}` : 'Müştəri seçin'}</b>`, `<span class="tag">${c ? 'dəyiş' : 'seç'}</span>`)}</div>
-      ${P().customers_edit && !c ? `<button type="button" class="btn tonal sm" data-act="addcust" style="margin-bottom:10px">${ic('plus', 'sm')}Yeni müştəri yarat</button>` : ''}
-      ${c?.addresses?.length ? `<h2 class="group">Ünvan</h2>${[{ address: c.address, zone_id: c.zone_id }, ...c.addresses].map((a, i) => `<div data-act="addr" data-arg="${i}">${field('pin', 'Ünvan ' + (i + 1), `<b>${esc(a.address || 'Ünvan yazılmayıb')}</b>`, N.addr === i ? `<span class="tag">${ic('check', 'sm')}</span>` : '')}</div>`).join('')}` : ''}
-      ${c ? field('pin', 'Zona', sel('nzone', zonesActive(), N.zone, 'Zonasız'), c.zone_id && String(N.zone) === String(c.zone_id) ? '<span class="tag">avtomatik</span>' : chev, 'auto') : ''}
-      <h2 class="group">Sifariş</h2>
-      <div class="card" style="padding:2px 14px;margin-bottom:10px"><label class="check"><input type="checkbox" id="npick" ${N.pickup ? 'checked' : ''}>Satışsız — yalnız boş bidon götürmə</label></div>
-      ${N.pickup ? '' : prods.map(p => field('drop', `${m(pr(p))}${pr(p) !== +p.price ? ' · xüsusi qiymət' : ''}`, `<b>${esc(p.name)}</b>`, `${priceBtn(p.id)}<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1">−</button><b class="num">${N.items[p.id] || 0}</b><button type="button" data-act="qty" data-arg="${p.id}:1">+</button></span>`)).join('')}
-      ${field('cal', 'Plan günü', inp('ndate', N.date, 'type="date"'))}
-      ${P().orders ? `<h2 class="group">Sürücü</h2>${field('truck', 'Sürücü', sel('ndriver', S.boot.drivers.map(d => ({ id: d.id, name: `${d.name} · ${zns(d)}` })), N.driver, 'Avtomatik (zonaya görə)'), chev, N.driver ? '' : 'auto')}` : ''}
-      ${field('note', 'Qeyd', inp('nnote', N.note, 'placeholder="İstəyə görə"'))}
-      ${N.pickup ? '<p class="hint">Sürücü ünvana gedib boş bidonları götürür; satış və məbləğ yazılmır.</p>' : `<div class="total" style="margin:16px 0 4px"><span class="k">Yekun</span><span class="v num">${m(total)}</span></div>`}`,
-    foot: `<button class="btn primary" data-act="create">${ic('check', 'sm')}${N.pickup ? 'Tapşırığı yarat' : P().orders ? 'Yarat və sürücüyə göndər' : 'Sifarişi yarat'}</button>`,
+    title: 'Yeni satış',
+    body: `<div class="sale">
+      <section class="sale-a"><h2 class="group">Müştəri</h2>
+        ${c ? `<div data-act="unpick">${field('user', 'Müştəri', `<b>${esc(c.name)}${c.id > 0 ? ` · ${c.id}` : ''}</b>`, '<span class="tag">dəyiş</span>')}</div>
+          ${+c.debt > 0 ? `<p class="hint">Köhnə borc: <b class="num">${m(c.debt)}</b></p>` : ''}`
+    : `${field('user', 'Müştəri', inp('ncust', N.name, `autocomplete="off" placeholder="${edit ? 'Ad və ya telefon yazın' : 'Ad, telefon və ya nömrə'}"`))}
+          <div class="card list dense sale-hits" id="nhits" hidden></div><p class="hint" id="nnew" hidden></p>`}
+        ${field('phone', 'Telefon', inp('nphone', N.phone, `type="tel" inputmode="tel" autocomplete="off" placeholder="50 123 45 67" ${ro}`))}
+      </section>
+      <section class="sale-b"><h2 class="group">Məhsul</h2>
+        ${N.pickup ? '<p class="hint">Sürücü ünvana gedib boş bidonları götürür; satış və məbləğ yazılmır.</p>' : prods.map(p => field('drop', `<span data-line="${p.id}"></span>`, `<b>${esc(p.name)}</b>`, `${priceBtn(p.id)}<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1" aria-label="Azalt">−</button><input class="num" data-qty="${p.id}" type="number" inputmode="numeric" min="0" max="999" value="${N.items[p.id] || 0}" aria-label="${esc(p.name)} — miqdar"><button type="button" data-act="qty" data-arg="${p.id}:1" aria-label="Artır">+</button></span>`)).join('')}
+        <div class="card" style="padding:2px 14px;margin-bottom:10px"><label class="check"><input type="checkbox" id="npick" ${N.pickup ? 'checked' : ''}>Satışsız — yalnız boş bidon götürmə</label></div>
+      </section>
+      <section class="sale-c">
+        ${N.pickup ? '' : `<div class="total" style="margin:6px 0 10px"><span class="k">Cəm qiymət</span><span class="v num" id="ntotal"></span></div>
+        ${P().payments ? `${field('coin', 'İndi ödənilən məbləğ (₼)', inp('npaid', N.paid, 'type="number" inputmode="decimal" min="0" step="0.01" placeholder="0 — çatdıranda alınacaq"'), '<button type="button" class="tag" data-act="full" style="border:0;font:inherit">tam</button>')}
+          <div class="seg">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<button type="button" class="chip ${N.method === k ? 'on' : ''}" data-act="method" data-arg="${k}" aria-pressed="${N.method === k}">${l}</button>`).join('')}</div>` : ''}`}
+        ${field('cal', 'Tarix', inp('ndate', N.date, 'type="date"'))}
+        ${addrs.length > 1 ? `<h2 class="group">Çatdırılacaq ünvan</h2>${addrs.map((a, i) => `<div data-act="addr" data-arg="${i}">${field('pin', 'Ünvan ' + (i + 1), `<b>${esc(a.address || 'Ünvan yazılmayıb')}</b>`, N.addr === i ? `<span class="tag">${ic('check', 'sm')}</span>` : '')}</div>`).join('')}` : ''}
+        ${field('pin', 'Ünvan', `<textarea id="naddr" rows="2" placeholder="Küçə, bina, mənzil">${esc(N.address)}</textarea>`)}
+        ${field('map', 'Ünvan URL (xəritə keçidi)', inp('nurl', N.url, 'inputmode="url" placeholder="Waze və ya Google Maps linki"'))}
+        ${field('pin', 'Zona', sel('nzone', zonesActive(), N.zone, 'Avtomatik — ünvandan'), chev, 'auto')}
+        ${P().orders ? field('truck', 'Sürücü', sel('ndriver', S.boot.drivers.map(d => ({ id: d.id, name: `${d.name} · ${zns(d)}` })), N.driver, 'Avtomatik (zonaya görə)'), chev, N.driver ? '' : 'auto') : ''}
+        ${field('drop', 'Bidon sayı (hazırda müştəridə olan)', inp('ncan', N.can, `type="number" inputmode="numeric" min="0" ${ro}`))}
+        ${field('note', 'Qeyd', `<textarea id="nnote" rows="2" placeholder="İstəyə görə">${esc(N.note)}</textarea>`)}
+      </section></div>`,
+    foot: `<button class="btn primary" data-act="create">${ic('check', 'sm')}${N.pickup ? 'Tapşırığı yarat' : 'Satışı yarat'}</button>`,
     a: {
-      pick: () => { keep(); go('pick', N); },
-      addcust: () => { keep(); N.addNew = true; views.custForm.last = null; go('custForm', null); },
-      addr: v => { keep(); N.addr = +v; N.zone = ([{ zone_id: c.zone_id }, ...c.addresses][N.addr].zone_id) || ''; render(); },
+      unpick: () => { keep(); N.customer = null; N.name = ''; N.prices = {}; render(); $('#ncust')?.focus(); },
+      pickc: id => { keep(); N.customer = hits.find(x => x.id === +id); N.prices = {}; render(); },
+      addr: v => { keep(); useAddr(+v); render(); },
+      method: v => { keep(); N.method = v; render(); },
+      full: () => { $('#npaid').value = total(); },
       price: async v => { keep(); const p = prods.find(x => x.id === +v), n = await askPrice(p, pr(p)); if (n !== undefined) { N.prices[v] = n; render(); } },
-      qty: v => { keep(); const [id, d] = v.split(':'); N.items[id] = Math.max(0, (N.items[id] || 0) + +d); render(); },
+      qty: v => { const [id, d] = v.split(':'), i = $(`[data-qty="${id}"]`); i.value = N.items[id] = Math.max(0, Math.min(999, (N.items[id] || 0) + +d)); paint(); },
       create: (_, el) => busy(el, async () => {
         keep();
-        if (!c) return toast('Müştəri seçin');
         const items = N.pickup ? [] : Object.entries(N.items).filter(([, q]) => q > 0).map(([product_id, qty]) => ({ product_id: +product_id, qty, ...(N.prices[product_id] !== undefined ? { unit_price: N.prices[product_id] } : {}) }));
         if (!items.length && !N.pickup) return toast('Məhsul sayı 0-dır');
+        const paid = N.pickup ? 0 : parseFloat(N.paid || '0');
+        if (!(paid >= 0)) return toast('Ödənilən məbləğ səhvdir');
+        const url = (/https?:\/\/\S+/.exec(N.url) || [N.url])[0], can = Math.max(0, parseInt(N.can, 10) || 0);
+        let cu = c, own = null; // own — ünvan karta yazılıb, satışa ayrıca yazmaq lazım deyil
+        if (!cu) {
+          if (!N.name) return toast('Müştərini yazın');
+          if (!edit) return toast('Müştərini siyahıdan seçin');
+          if (!/\p{L}/u.test(N.name)) return toast('Yeni müştərinin adını yazın və ya siyahıdan seçin');
+          const first = phones(N.phone)[0];
+          const same = first && (await get('customers?q=' + encodeURIComponent(first))).rows[0];
+          if (same && await ask('Bu nömrə artıq var', `${same.name} · ${phs(same.phone)}. Satış bu müştəriyə yazılsın?`, 'Bu müştərini seç')) { N.customer = same; N.prices = {}; return render(); }
+          if (same) return toast('Nömrəni dəyişin və ya müştərini siyahıdan seçin');
+          const body = { name: N.name, phone: N.phone, address: N.address, address_url: url, zone_id: N.zone || null, canister_count: can, note: '', addresses: [], opening_debt: 0 };
+          const r = await send('POST', 'customers', body, true), id = r.id ?? kv.get('snap')?.customers.findLast(x => x.local && x.name === body.name)?.id;
+          if (!id) { toast('Müştəri yaradıldı, satış üçün onu siyahıdan seçin'); return; }
+          cu = N.customer = { ...body, id, zone_id: r.zone_id ?? (+body.zone_id || null), debt: 0 }; N.filled = id; N.addr = 0; own = true; // satış alınmasa təkrar basanda müştəri ikinci dəfə yaranmır
+        } else if (edit) {
+          const ch = {};
+          if (N.phone !== cphone) ch.phone = N.phone;
+          if (can !== (c.canister_count ?? 0)) ch.canister_count = can;
+          if (!N.addr && !c.address && N.address) Object.assign(ch, { address: N.address, address_url: url });
+          else if (!N.addr && N.address === (c.address || '') && !c.address_url && url) ch.address_url = url;
+          if (Object.keys(ch).length) {
+            const f = await get('customers/' + c.id); // qeyd və dəyişmə vaxtı siyahı sətrində yoxdur
+            await send('PUT', 'customers/' + c.id, { name: f.name, phone: f.phone, address: f.address, address_url: f.address_url, note: f.note, canister_count: f.canister_count, zone_id: ch.address ? N.zone || null : f.zone_id, base_updated_at: f.updated_at, ...ch }, true);
+            cu = N.customer = { ...c, ...ch };
+          }
+        }
+        const base = own ? null : [{ address: cu.address, address_url: cu.address_url }, ...(cu.addresses || [])][N.addr || 0];
+        const typed = base && N.address && (N.address !== (base.address || '') || url !== (base.address_url || ''));
         N.uuid = N.uuid ?? uuid();
-        const r = await send('POST', 'orders', { client_uuid: N.uuid, customer_id: c.id, items, plan_date: N.date, zone_id: N.zone || null, address_n: N.addr || 0, driver_id: N.driver || null, note: N.note, ...(N.pickup ? { pickup: true } : {}) }, true);
-        if (!r.queued) toast(r.driver_name ? `Yaradıldı — sürücü: ${r.driver_name}` : (r.driver_id ? 'Sifariş yaradıldı' : 'Yaradıldı — bu zonada sürücü yoxdur, əl ilə təyin edin'));
+        const r = await send('POST', 'orders', { client_uuid: N.uuid, customer_id: cu.id, items, plan_date: N.date, zone_id: N.zone || null, address_n: N.addr || 0, driver_id: N.driver || null, note: N.note,
+          ...(typed ? { address: N.address, address_url: url } : {}), ...(paid ? { paid, method: N.method } : {}), ...(N.pickup ? { pickup: true } : {}) }, true);
+        if (!r.queued) toast(r.driver_name ? `Yaradıldı — sürücü: ${r.driver_name}` : (r.driver_id ? 'Satış yaradıldı' : 'Yaradıldı — sürücü təyin edilməyib'));
         back();
       }),
     },
   });
+  let hits = [];
+  const paint = () => {
+    prods.forEach(p => { const l = $(`[data-line="${p.id}"]`); if (l) l.textContent = `${m(pr(p))}${pr(p) !== +p.price ? ' (xüsusi)' : ''} × ${N.items[p.id] || 0} = ${m(round2(pr(p) * (N.items[p.id] || 0)))}`; });
+    if ($('#ntotal')) $('#ntotal').textContent = m(total());
+  };
+  paint();
+  document.querySelectorAll('[data-qty]').forEach(i => { i.oninput = () => { N.items[i.dataset.qty] = Math.max(0, Math.min(999, parseInt(i.value, 10) || 0)); paint(); }; i.onfocus = () => i.select(); });
   if ($('#ndriver')) $('#ndriver').onchange = () => { keep(); render(); };
   $('#npick').onchange = () => { keep(); render(); };
-};
-
-// Müştəri seçimi (yeni sifariş üçün)
-views.pick = N => {
-  if (N.pickNew) { // yeni müştəri formasından qayıdış: yaradılıbsa birbaşa sifarişə düşür
-    const cu = views.custForm.last; N.pickNew = false; views.custForm.last = null;
-    if (cu?.id) { N.customer = cu; N.zone = undefined; N.prices = {}; return setTimeout(back); }
-  }
-  page({ title: 'Müştəri seç', body: `<div class="search">${ic('search', 'sm')}<input id="pq" placeholder="Ad, telefon və ya nömrə" autofocus></div>${P().customers_edit ? `<button class="btn tonal sm" data-act="add" style="margin-bottom:10px">${ic('plus', 'sm')}Yeni müştəri</button>` : ''}<div class="card list dense" id="plist"></div>`,
-    a: { choose: id => { N.customer = views.pick.rows.find(c => c.id === +id); N.zone = undefined; N.prices = {}; back(); },
-      add: () => { N.pickNew = true; views.custForm.last = null; go('custForm', null); } } });
-  const search = async () => {
-    const input = $('#pq'), query = input.value.trim();
-    const { rows } = await get('customers?q=' + encodeURIComponent(query));
-    if ($('#pq') !== input || input.value.trim() !== query) return;
-    views.pick.rows = rows;
-    $('#plist').innerHTML = rows.map(c => lrow(esc(initials(c.name)), c.name, `${phs(c.phone)} · ${zn(c.zone_id)}`, '', 'choose', c.id)).join('') || empty('search', 'Müştəri tapılmadı', 'Adı, telefonu və ya müştəri nömrəsini yoxlayın.');
+  $('#naddr').onchange = () => { // başqa ünvana köhnə xəritə nöqtəsi və zona qalmasın
+    const old = addrs[N.addr || 0], now = val('naddr');
+    if (!old?.address || now.startsWith(old.address)) return;
+    $('#nzone').value = '';
+    if (old.address_url && val('nurl') === old.address_url) { $('#nurl').value = ''; toast('Ünvan dəyişdi — köhnə xəritə keçidi silindi'); }
   };
-  $('#pq').oninput = () => { clearTimeout(views.pick.t); views.pick.t = setTimeout(() => search().catch(e => toast(e.message)), 300); };
-  search().catch(() => {});
+  const q = $('#ncust');
+  if (!q) return;
+  const search = async () => {
+    const text = q.value.trim(), box = $('#nhits'), hint = $('#nnew');
+    if (text.length < 2) { box.hidden = hint.hidden = true; return; }
+    const { rows } = await get('customers?q=' + encodeURIComponent(text));
+    if ($('#ncust') !== q || q.value.trim() !== text) return;
+    hits = rows.slice(0, 8);
+    box.hidden = !hits.length; hint.hidden = !edit && hits.length > 0;
+    box.innerHTML = hits.map(x => lrow(esc(initials(x.name)), x.name, `${phs(x.phone)} · ${x.address || zn(x.zone_id)}`, '', 'pickc', x.id)).join('');
+    hint.textContent = !edit ? 'Müştəri tapılmadı' : /\p{L}/u.test(text) ? `Siyahıdan seçməsəniz, «${text}» yeni müştəri kimi yaradılacaq.` : hits.length ? '' : 'Bu nömrə ilə müştəri yoxdur. Yeni müştəri üçün adını yazın.';
+  };
+  q.oninput = () => { clearTimeout(views.newOrder.t); views.newOrder.t = setTimeout(() => search().catch(e => toast(e.message)), 250); };
+  if (q.value) search().catch(() => {});
 };

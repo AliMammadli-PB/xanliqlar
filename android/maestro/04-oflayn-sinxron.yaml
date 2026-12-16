@@ -40,9 +40,9 @@ appId: az.xanliqlar.app
     timeout: 10000
 - tapOn: "Sifariş"
 - extendedWaitUntil:
-    visible: ".*Yarat və sürücüyə göndər.*"
+    visible: ".*Satışı yarat.*"
     timeout: 10000
-- tapOn: ".*Yarat və sürücüyə göndər.*"
+- tapOn: ".*Satışı yarat.*"
 - extendedWaitUntil:
     visible: ".*Redaktə.*"
     timeout: 10000
