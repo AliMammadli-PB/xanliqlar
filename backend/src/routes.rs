@@ -924,6 +924,7 @@ pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
             let (mut added, mut missing, mut bidon) = (0, 0, 0);
             for (id, f) in data.as_object().into_iter().flatten() {
                 let Some(c) = db.row("SELECT id FROM customers WHERE source_id = $1::bigint", p![id]).await.map_err(e)? else { missing += 1; continue; };
+                let mut sum = 0; // düzəlişlər birlikdə tətbiq olunur: tək-tək yazılsa, aralıqda sıfırda kəsilib cəmi pozur
                 for h in f["history"].as_array().into_iter().flatten() {
                     let kind = h["type"].as_str().unwrap_or("");
                     if !["talked", "not_talked", "note", "canister", "pickup_request", "pickup_done"].contains(&kind) { continue; }
@@ -932,11 +933,11 @@ pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
                     let new = db.exec("INSERT INTO calls (customer_id, talked, result, note, by_name, created_at, source_key) VALUES ($1::bigint,$2::bool,$3,$4,$5,$6::timestamptz,$7) ON CONFLICT DO NOTHING",
                         p![s(&c["id"]), kind == "talked", result, opt_text(at(h, "note")), opt_text(at(h, "by")), text(at(h, "at")), format!("{id}:{}:{kind}", text(at(h, "at")))]).await.map_err(e)?;
                     if new == 0 { continue; }
-                    added += 1;
-                    if delta != 0 {
-                        db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int), updated_at = now() WHERE id = $2::bigint", p![delta, s(&c["id"])]).await.map_err(e)?;
-                        bidon += delta;
-                    }
+                    added += 1; sum += delta;
+                }
+                if sum != 0 {
+                    db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int), updated_at = now() WHERE id = $2::bigint", p![sum, s(&c["id"])]).await.map_err(e)?;
+                    bidon += sum;
                 }
             }
             println!("zəng qeydi əlavə edildi: {added}, bidon düzəlişi: {bidon}, bazada olmayan müştəri: {missing}");
