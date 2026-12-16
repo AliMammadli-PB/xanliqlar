@@ -211,7 +211,7 @@ async fn units_for(g: &mut crate::gps::Gps, db: &mut Db, u: &Value) -> R<Vec<Val
 // ── Daxili zəng: WebRTC siqnallaşması ───────────────────────────────────────
 // Səs və görüntü telefonlar arasında birbaşa gedir; server yalnız "zəng gəlir / qəbul / bitdi" siqnallarını ötürür.
 // Hər işçinin iki kanalı ola bilər: tətbiqin özü (ekran açıq olanda) və APK-nın arxa fon xidməti ("bg") — tətbiq bağlı olanda
-// gələn zəngi və yeni sifarişi o göstərir. Hadisə hər iki kanala yazılır.
+// gələn zəngi və yeni sifarişi o göstərir. Hadisə hesabın bütün cihazlarının kanalına yazılır.
 struct Waiting<'a> { app: &'a App, id: &'a str, gen: u64 }
 impl Drop for Waiting<'_> { // cavab verildi və ya cihaz bağlantını kəsdi (sorğu atıldı) → kanal daha gözləmir
     fn drop(&mut self) { if let Some(p) = self.app.rtc.lock().unwrap().get_mut(self.id) { if p.gen == self.gen { p.waiting = false; } } }
@@ -219,9 +219,15 @@ impl Drop for Waiting<'_> { // cavab verildi və ya cihaz bağlantını kəsdi (
 /// Uzun sorğu: hadisə gələnədək (ən çox 25 san) gözləyir; eyni zamanda "onlayn" nişanıdır.
 async fn rtc_poll(app: &App, c: &Ctx) -> Value {
     let bg = c.q("ch") == "bg";
-    let id = format!("{}{}", c.u["id"].as_str().unwrap_or(""), if bg { "|bg" } else { "" });
+    let (user, tok) = (c.u["id"].as_str().unwrap_or(""), &crate::sha(&c.token)[..16]);
+    let id = if bg { format!("{user}|bg|{tok}") } else { format!("{user}|{tok}|{}", c.q("d").chars().take(12).collect::<String>()) };
     let (gen, notify) = {
-        let mut m = app.rtc.lock().unwrap();
+        let (mut m, now) = (app.rtc.lock().unwrap(), now_ms());
+        m.retain(|k, p| p.waiting || *k == id || now - p.seen < 120000); // bağlanmış pəncərələrin növbəsi yaddaşda qalmasın
+        if !bg && !m.contains_key(&id) { // yeni açılan pəncərə: son zəng siqnalları (köhnələri aşağıda süzülür)
+            let recent = m.get(user).map(|p| p.queue.clone()).unwrap_or_default();
+            m.entry(id.clone()).or_default().queue = recent;
+        }
         let p = m.entry(id.clone()).or_default();
         p.gen += 1;
         p.notify.notify_waiters(); // eyni kanalın əvvəlki gözləyən sorğusu buraxılır (boş cavab alır — aşağıda)
@@ -695,11 +701,21 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 if let Some(d) = data { ev.push(("data", d.clone())); }
                 ev.push(("at", json!(now_ms())));
                 let (ev, mut m) = (obj(ev), app.rtc.lock().unwrap());
-                for id in [to.clone(), format!("{to}|bg")] {
-                    let p = m.entry(id).or_default();
+                m.entry(to.clone()).or_default().seen = now_ms();
+                for (_, p) in m.iter_mut().filter(|(k, _)| k.split('|').next() == Some(&to)) {
                     p.queue.push(ev.clone());
                     p.notify.notify_waiters();
                     if p.queue.len() > 300 { p.queue.drain(..100); }
+                }
+            }
+            // Zəngə bir cihazda cavab verildi → eyni hesabın o biri cihazları zəng çalmağı dayandırsın
+            if ["accept", "decline"].contains(&kind) {
+                let (me, tok, d) = (text(&u["id"]), crate::sha(&c.token)[..16].to_string(), text(at(b, "d")));
+                let ev = json!({ "from": u["id"], "name": u["name"], "type": "decline", "call": at(b, "call"), "at": now_ms() });
+                for (k, p) in app.rtc.lock().unwrap().iter_mut() {
+                    let seg: Vec<&str> = k.split('|').collect();
+                    let own = match seg[..] { [_, "bg", t] => t == tok, [_, t, w] => t == tok && (d.is_empty() || w == d), _ => false };
+                    if seg[0] == me && !own { p.queue.push(ev.clone()); p.notify.notify_waiters(); }
                 }
             }
             json!({ "online": online })

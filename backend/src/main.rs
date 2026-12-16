@@ -19,7 +19,9 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
-/// Uzun sorğu kanalı: "<işçi id>" (tətbiq) və ya "<işçi id>|bg" (APK-nın arxa fon xidməti).
+/// Uzun sorğu kanalı. Hər cihazın öz növbəsi var — eyni hesab telefonda və paneldə birlikdə açıq ola bilər:
+/// "<işçi id>|<giriş>|<pəncərə>" (tətbiq/brauzer), "<işçi id>|bg|<giriş>" (APK-nın arxa fon xidməti),
+/// "<işçi id>" — son zəng siqnalları: bildirişdən indicə açılan tətbiq gələn zəngi buradan götürür.
 #[derive(Default)]
 pub struct Peer { pub queue: Vec<Value>, pub seen: i64, pub gen: u64, pub waiting: bool, pub notify: Arc<Notify> }
 impl Peer { pub fn online(&self, now: i64) -> bool { self.waiting || now - self.seen < 40000 } }
@@ -42,14 +44,14 @@ impl App {
         std::fs::read_to_string(self.releases.join("latest.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
     }
     pub fn rtc_online(&self, id: &str) -> bool {
-        let (m, now) = (self.rtc.lock().unwrap(), now_ms());
-        m.get(id).is_some_and(|p| p.online(now)) || m.get(&format!("{id}|bg")).is_some_and(|p| p.online(now))
+        let now = now_ms();
+        self.rtc.lock().unwrap().iter().any(|(k, p)| k.split_once('|').is_some_and(|(u, _)| u == id) && p.online(now))
     }
     /// Real vaxt: hər uğurlu dəyişiklikdən sonra onlayn cihazlara "məlumat dəyişdi" hadisəsi gedir — onlar ekranı dərhal yeniləyir.
     fn announce(&self, path: &str, by: &Value) {
-        let (now, skip) = (now_ms(), format!("{}|bg", by.as_str().unwrap_or(""))); // müəllifin öz telefonuna "yeni sifariş" bildirişi getmir
+        let (now, skip) = (now_ms(), format!("{}|bg|", by.as_str().unwrap_or(""))); // müəllifin öz telefonuna "yeni sifariş" bildirişi getmir
         for (id, p) in self.rtc.lock().unwrap().iter_mut() {
-            if p.online(now) && *id != skip {
+            if p.online(now) && id.contains('|') && !id.starts_with(&skip) {
                 p.queue.push(json!({ "type": "data", "path": &path[5..], "by": by, "at": now }));
                 p.notify.notify_waiters();
             }

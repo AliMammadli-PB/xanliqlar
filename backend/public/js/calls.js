@@ -5,15 +5,15 @@
 // ICE serverləri serverdən gəlir (rtc/ice): STUN + qurulubsa müvəqqəti parollu TURN. Alınmasa yalnız STUN.
 let ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const loadIce = () => get('rtc/ice').then(r => { if (r.iceServers?.length) ICE = r.iceServers; }).catch(() => {});
-const RTC = { call: null, pc: null, local: null, remote: null, pending: [], looping: false };
+const RTC = { call: null, pc: null, local: null, remote: null, pending: [], looping: false, d: Math.random().toString(36).slice(2, 10) }; // d — bu pəncərənin nişanı: eyni hesabın hər cihazı öz növbəsini alır
 const shellSpeaker = n => { try { window.XanApp?.speaker?.(n); } catch { /* köhnə qabıq */ } }; // 1 dinamik, 0 qulaqlıq, -1 zəng bitdi
-const sig = (type, data) => http('POST', 'rtc/signal', { to: RTC.call.peer, call: RTC.call.id, type, data }).catch(() => ({}));
+const sig = (type, data) => http('POST', 'rtc/signal', { to: RTC.call.peer, call: RTC.call.id, type, data, d: RTC.d }).catch(() => ({}));
 async function rtcLoop() {
   if (RTC.looping) return;
   RTC.looping = true;
   while (S.token) {
     const ac = RTC.poll = new AbortController(), t = setTimeout(() => ac.abort(), 40000); // server ən çox 25 san saxlayır
-    try { for (const e of (await http('GET', 'rtc/poll', undefined, false, null, ac.signal)).events) e.type === 'data' ? onData(e) : await rtcEvent(e).catch(err => console.warn('rtc', err)); }
+    try { for (const e of (await http('GET', 'rtc/poll?d=' + RTC.d, undefined, false, null, ac.signal)).events) e.type === 'data' ? onData(e) : await rtcEvent(e).catch(err => console.warn('rtc', err)); }
     catch { if (!RTC.kick) await new Promise(r => setTimeout(r, 5000)); }
     finally { clearTimeout(t); RTC.kick = false; }
   }
@@ -80,7 +80,7 @@ async function rtcEvent(e) {
     const answer = await RTC.pc.createAnswer(); await RTC.pc.setLocalDescription(answer); sig('answer', answer);
   } else if (e.type === 'answer' && RTC.pc) { await RTC.pc.setRemoteDescription(e.data); await drainIce(); }
   else if (e.type === 'ice') { if (RTC.pc?.remoteDescription) await RTC.pc.addIceCandidate(e.data).catch(() => {}); else RTC.pending.push(e.data); }
-  else if (e.type === 'decline') callClose('Zəng rədd edildi');
+  else if (e.type === 'decline') callClose(e.from === U().id ? 'Zəngə başqa cihazda cavab verildi' : 'Zəng rədd edildi');
   else if (e.type === 'busy') callClose(c.name + ' başqa zəngdədir');
   else if (e.type === 'end') callClose(c.state === 'ringing' ? 'Buraxılmış zəng: ' + c.name : 'Zəng bitdi');
 }

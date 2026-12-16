@@ -114,6 +114,11 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Zəng qeydləri: `./xanliqlar-server --import-followups /var/www/xanliqlar/data/customer-followup.json` (təkrar işlədilə bilər, hər qeyd bir dəfə yazılır; bidon düzəlişləri də tətbiq olunur). Müştəri kartında "Zənglər" bölməsində görünür.
 - Oflayn nüsxə ən çox 30 saniyədə bir yenilənir; aralıqda gələn dəyişiklik buraxılmır, növbəti yenilənməyə qalır.
 
+## Eyni hesab bir neçə cihazda (1.5.1)
+- Real vaxt növbəsi cihaza görədir (giriş + pəncərə nişanı `d`), hesaba görə yox: eyni hesab telefonda və paneldə birlikdə açıq olanda dəyişiklik hər ikisinə çatır. 1.5.1-dən əvvəl xəbəri yalnız biri alırdı.
+- Zəng hesabın bütün cihazlarında çalır; birində cavab veriləndə o birilər susur.
+- Axtarış açıq olanda siyahı, açıq sifariş kartı isə başqa cihazda dəyişəndə özü yenilənir.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

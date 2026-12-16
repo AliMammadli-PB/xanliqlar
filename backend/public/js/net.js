@@ -263,15 +263,28 @@ function useAccount(user) { // hesab dəyişəndə həmin hesabın öz növbəsi
 const LIVE = new Set(['dash', 'orders', 'customers', 'customer', 'debts', 'cash', 'reports', 'staff', 'zones', 'products', 'more', 'sync', 'stock']);
 function liveRefresh() {
   if (!S.token || !S.boot || document.hidden || !LIVE.has(currentView().name)) return;
-  if (document.querySelector('dialog[open]') || document.activeElement?.matches('input, select, textarea')) return; // yazını pozma
+  clearTimeout(liveRefresh.t);
+  if (document.activeElement?.id === 'cq') { const v = renderVersion; return void loadCustomers(false, () => v === renderVersion).catch(() => {}); } // axtarış açıqdır → yalnız siyahı
+  if (document.querySelector('dialog[open]') || document.activeElement?.matches('input, select, textarea')) { liveRefresh.t = setTimeout(liveRefresh, 3000); return; } // yazını pozma — sonra yenilə
   render();
+}
+// Açıq sifariş kartı başqa cihazda dəyişib və ya silinibsə
+async function liveOrder() {
+  const v = currentView(), o = v.arg;
+  if (v.name !== 'order' || !(o?.id > 0) || netOff()) return;
+  const key = x => JSON.stringify([x.status, x.plan_date, x.driver_id, x.total_amount, x.paid, x.address]);
+  try {
+    const n = await http('GET', 'orders/' + o.id);
+    if (currentView() !== v || key(n) === key(o)) return;
+    v.arg = n; views.order.x = null; render(); toast('Sifariş başqa cihazda dəyişdirildi');
+  } catch (e) { if (e.status === 404 && currentView() === v) { toast('Sifariş silinib və ya sizdən götürülüb'); back(); } }
 }
 function onData(e) {
   clearTimeout(onData.t);
   onData.boot = onData.boot || /^(zones|products|staff|settings)/.test(e.path);
   onData.t = setTimeout(async () => {
     if (onData.boot) { onData.boot = false; S.boot = await get('bootstrap').catch(() => S.boot); }
-    liveRefresh(); syncNotices(); syncDown();
+    liveRefresh(); if (/^orders|^payments/.test(e.path)) liveOrder(); syncNotices(); syncDown();
   }, 350);
 }
 function reconnect() {
