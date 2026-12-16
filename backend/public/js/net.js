@@ -120,7 +120,9 @@ const round2 = n => Math.round(n * 100) / 100;
 
 // Serverdən tam nüsxə. Göndərilməmiş yerli dəyişiklik varsa üstünə yazılmır (əvvəl növbə boşalmalıdır).
 async function syncDown(force) {
-  if (!S.token || NET.syncing || (!force && Date.now() - NET.snapAt < 30000)) return;
+  if (!S.token) return;
+  const wait = NET.syncing ? 2000 : force ? 0 : NET.snapAt + 30000 - Date.now(); // ən çox 30 saniyədə bir; buraxılan dəyişiklik itmir — sonraya qalır
+  if (wait > 0) { clearTimeout(syncDown.t); syncDown.t = setTimeout(() => syncDown(), wait); return; }
   if (S.outbox.some(o => o.state !== 'failed')) return;
   const uid = S.uid;
   NET.syncing = true;

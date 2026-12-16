@@ -200,3 +200,7 @@ ALTER TABLE staff ADD CONSTRAINT staff_role_check CHECK (role IN ('boss','super'
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS addresses jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS address text;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS address_url text;
+
+-- v1.5.0: köhnə admin paneldən köçürülən zəng qeydləri (source_key təkrar idxalın qarşısını alır; by_name — köhnə paneldəki əməkdaş)
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS source_key text UNIQUE;
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS by_name text;

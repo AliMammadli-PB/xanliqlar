@@ -109,6 +109,11 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 
 - **1.4.1:** sifarişi yalnız "Bütün sifarişlər" icazəsi olanlar (admin, satıcı) yaradır; sürücü öz sifarişini çatdırır, gününü və sayını dəyişir, amma yenisini yarada bilmir.
 
+## Köhnə admin paneldən keçid (1.5.0)
+- Köhnə panel (xanliqlar.az-ın gizli admin yolu, port 3040) ayrı sistemdir: `customers.json` + `customer-followup.json`, telefon tətbiqi ilə əlaqəsi yoxdur. Satıcılar `https://xanliqlar.az/app/` ünvanında işləməlidir.
+- Zəng qeydləri: `./xanliqlar-server --import-followups /var/www/xanliqlar/data/customer-followup.json` (təkrar işlədilə bilər, hər qeyd bir dəfə yazılır; bidon düzəlişləri də tətbiq olunur). Müştəri kartında "Zənglər" bölməsində görünür.
+- Oflayn nüsxə ən çox 30 saniyədə bir yenilənir; aralıqda gələn dəyişiklik buraxılmır, növbəti yenilənməyə qalır.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

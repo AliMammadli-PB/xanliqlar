@@ -2,24 +2,25 @@
 // ── zəng mərkəzi ────────────────────────────────────────────────────────────
 const RESULTS = ['Sifariş verəcək', 'Fikirləşəcək', 'Sonra zəng', 'İmtina', 'Nömrə səhvdir', 'Bidon qaytaracaq', 'Digər'];
 const CL = { skip: 0, talked: null, result: '' };
-views.calls = async (_, current) => {
-  if (!$('#cnote')) loading('Zəng mərkəzi');
-  const r = await get('calls/next?skip=' + CL.skip), c = r.customer, d = c && daysAgo(c.last_order_at);
+// one — müştəri kartından açılanda: yalnız həmin müştəriyə qeyd yazılır
+views.calls = async (one, current) => {
+  if (!$('#cnote')) { loading('Zəng mərkəzi'); CL.talked = null; CL.result = ''; }
+  const r = one ? { customer: one } : await get('calls/next?skip=' + CL.skip), c = r.customer, d = c && daysAgo(c.last_order_at);
   if (!current()) return;
   const note = $('#cnote')?.value || '';
   page({
     title: 'Zəng mərkəzi',
-    body: `<div class="daysum" style="margin-top:6px"><span>Bu gün zənglər</span><div class="progress"><i style="width:${Math.min(100, r.today / Math.max(1, r.limit) * 100)}%"></i></div><b class="num">${r.today} / ${r.limit}</b></div>
+    body: `${one ? '' : `<div class="daysum" style="margin-top:6px"><span>Bu gün zənglər</span><div class="progress"><i style="width:${Math.min(100, r.today / Math.max(1, r.limit) * 100)}%"></i></div><b class="num">${r.today} / ${r.limit}</b></div>`}
       ${!c ? empty('check', 'Siyahı bitdi', 'Zəng ediləcək passiv müştəri qalmayıb. Sabah siyahı yenilənəcək.') : `
-      <h2 class="group">Zəng ediləcək</h2>
+      <h2 class="group">${one ? 'Müştəri' : 'Zəng ediləcək'}</h2>
       <div class="card who-card"><div class="head"><div class="name">${esc(c.name)}</div><span class="badge wait">${d == null ? 'sifarişsiz' : d + ' gün passiv'}</span></div>
         <div class="sub num">${esc(phs(c.phone))} · ${esc(zn(c.zone_id))} · bidon ${c.canister_count} · borc <span class="${c.debt > 0 ? 'debt' : ''}">${m(Math.max(0, c.debt))}</span></div>
-        <div class="row2"><button type="button" class="btn primary sm" data-act="call">${ic('phone', 'sm')}Zəng et</button><button class="btn ghost sm" data-act="skip">Keç</button></div></div>
+        <div class="row2"><button type="button" class="btn primary sm" data-act="call">${ic('phone', 'sm')}Zəng et</button>${one ? '' : '<button class="btn ghost sm" data-act="skip">Keç</button>'}</div></div>
       <div class="seg">${[[1, 'Danışıldı'], [0, 'Danışılmadı']].map(([k, l]) => `<button type="button" class="chip ${CL.talked === k ? 'on' : ''}" data-act="talked" data-arg="${k}" aria-pressed="${CL.talked === k}">${l}</button>`).join('')}</div>
       <h2 class="group">Nəticə</h2>
       <div class="chips wrap" style="margin:0 0 10px">${RESULTS.map(x => `<span class="chip ${CL.result === x ? 'on' : ''}" data-act="result" data-arg="${x}">${x}</span>`).join('')}</div>
       ${field('note', 'Qeyd', inp('cnote', note, 'placeholder="Qısa qeyd"'))}
-      <div class="row2"><button class="btn primary" data-act="save">Yadda saxla · növbəti</button>${P().orders ? `<button class="btn ghost" data-act="order">Sifariş yarat</button>` : ''}</div>`}`,
+      <div class="row2"><button class="btn primary" data-act="save">Yadda saxla${one ? '' : ' · növbəti'}</button>${P().orders ? `<button class="btn ghost" data-act="order">Sifariş yarat</button>` : ''}</div>`}`,
     a: {
       skip: () => { CL.skip++; CL.talked = null; CL.result = ''; render(); },
       talked: v => { CL.talked = +v; render(); }, result: v => { CL.result = v; render(); },
@@ -27,7 +28,9 @@ views.calls = async (_, current) => {
       save: (_, el) => busy(el, async () => {
         if (CL.talked == null) return toast('Danışıldı / danışılmadı seçin');
         await send('POST', 'calls', { customer_id: c.id, talked: !!CL.talked, result: CL.result, note: val('cnote') });
-        CL.talked = null; CL.result = ''; $('#cnote').value = ''; render();
+        CL.talked = null; CL.result = '';
+        if (one) { toast('Saxlanıldı'); return back(); }
+        $('#cnote').value = ''; render();
       }),
     },
   });

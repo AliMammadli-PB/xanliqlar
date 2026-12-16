@@ -308,7 +308,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let payments = db.rows(
                 "SELECT p.id, p.amount, p.method, p.note, p.paid_at, s.name AS staff_name FROM payments p LEFT JOIN staff s ON s.id = p.collected_by
                  WHERE p.customer_id = $1::bigint ORDER BY p.paid_at DESC LIMIT 20", p![id]).await?;
-            merge(Some(cust), vec![("orders", orders.into()), ("payments", payments.into())])
+            let calls = if can(u, "calls") { db.rows(
+                "SELECT k.id, k.talked, k.result, k.note, k.created_at, COALESCE(s.name, k.by_name) AS staff_name FROM calls k LEFT JOIN staff s ON s.id = k.staff_id
+                 WHERE k.customer_id = $1::bigint ORDER BY k.created_at DESC LIMIT 20", p![s(&cust["id"])]).await? } else { vec![] };
+            merge(Some(cust), vec![("orders", orders.into()), ("payments", payments.into()), ("calls", calls.into())])
         }
         "POST /api/customers" => {
             let (f, debt) = (customer_fields(b)?, money_or0(at(b, "opening_debt")));
@@ -583,13 +586,13 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         "GET /api/calls/next" => {
             let st = settings(db).await?;
             // ponytail: iki satıcı eyni anda eyni müştərini ala bilər; lazım olsa "kilid" sütunu əlavə edilər.
-            let customer = db.row(
-                "SELECT c.id, c.name, c.phone, c.address, c.zone_id, c.canister_count, c.last_order_at, b.debt
+            let customer = db.row(&format!(
+                "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.addresses, c.zone_id, c.canister_count, c.last_order_at, b.debt, {PRICES}
                  FROM customers c JOIN customer_balance b ON b.customer_id = c.id
                  WHERE c.active AND COALESCE(c.phone, '') <> ''
                    AND (c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => $1::int))
                    AND NOT EXISTS (SELECT 1 FROM calls k WHERE k.customer_id = c.id AND k.created_at > now() - interval '14 days')
-                 ORDER BY c.last_order_at ASC NULLS LAST, c.id LIMIT 1 OFFSET $2::int", p![or(num(at(&st, "inactive_days")), 90.0), or(num_s(c.q("skip")), 0.0)]).await?;
+                 ORDER BY c.last_order_at ASC NULLS LAST, c.id LIMIT 1 OFFSET $2::int"), p![or(num(at(&st, "inactive_days")), 90.0), or(num_s(c.q("skip")), 0.0)]).await?;
             let n = db.row("SELECT count(*)::int AS n FROM calls WHERE staff_id = $1::uuid AND created_at::date = current_date", p![uid]).await?.map(|r| r["n"].clone());
             json!({ "customer": customer, "today": n, "limit": jn(or(num(at(&st, "daily_call_limit")), 30.0)) })
         }
@@ -913,6 +916,30 @@ pub async fn cli(pool: &sqlx::PgPool, args: &[String]) -> Result<(), String> {
             let t = db.row("SELECT count(*)::int AS n, COALESCE(sum(opening_debt), 0)::float AS d FROM customers", p![]).await.map_err(e)?.unwrap_or(Value::Null);
             println!("mənbə: {} müştəri, borc cəmi {:.2}", src.len(), src.iter().map(debt_of).sum::<f64>());
             println!("əlavə edildi: {added} (zona tapıldı: {zoned}), bazada: {} müştəri, borc cəmi {:.2}", t["n"], num(&t["d"]));
+        }
+        // Köhnə admin panelin customer-followup.json faylı → zəng tarixçəsi. Təkrar işlədilə bilər: hər qeyd (və bidon düzəlişi) yalnız bir dəfə yazılır.
+        "--import-followups" => {
+            let file = args.get(2).ok_or("İstifadə: --import-followups <customer-followup.json>")?;
+            let data: Value = serde_json::from_str(&std::fs::read_to_string(file).map_err(|x| x.to_string())?).map_err(|x| x.to_string())?;
+            let (mut added, mut missing, mut bidon) = (0, 0, 0);
+            for (id, f) in data.as_object().into_iter().flatten() {
+                let Some(c) = db.row("SELECT id FROM customers WHERE source_id = $1::bigint", p![id]).await.map_err(e)? else { missing += 1; continue; };
+                for h in f["history"].as_array().into_iter().flatten() {
+                    let kind = h["type"].as_str().unwrap_or("");
+                    if !["talked", "not_talked", "note", "canister", "pickup_request", "pickup_done"].contains(&kind) { continue; }
+                    let delta = parse_int(at(h, "delta")).unwrap_or(0);
+                    let result = match kind { "pickup_request" => Some("Bidonu qaytaracaq".into()), "canister" | "pickup_done" => Some(format!("Bidon {delta:+}")), _ => opt_text(at(h, "result")) };
+                    let new = db.exec("INSERT INTO calls (customer_id, talked, result, note, by_name, created_at, source_key) VALUES ($1::bigint,$2::bool,$3,$4,$5,$6::timestamptz,$7) ON CONFLICT DO NOTHING",
+                        p![s(&c["id"]), kind == "talked", result, opt_text(at(h, "note")), opt_text(at(h, "by")), text(at(h, "at")), format!("{id}:{}:{kind}", text(at(h, "at")))]).await.map_err(e)?;
+                    if new == 0 { continue; }
+                    added += 1;
+                    if delta != 0 {
+                        db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int), updated_at = now() WHERE id = $2::bigint", p![delta, s(&c["id"])]).await.map_err(e)?;
+                        bidon += delta;
+                    }
+                }
+            }
+            println!("zəng qeydi əlavə edildi: {added}, bidon düzəlişi: {bidon}, bazada olmayan müştəri: {missing}");
         }
         other => return Err(format!("Naməlum əmr: {other}")),
     }
