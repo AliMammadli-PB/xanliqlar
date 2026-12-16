@@ -1,6 +1,6 @@
 'use strict';
 // ── zəng mərkəzi ────────────────────────────────────────────────────────────
-const RESULTS = ['Sifariş verəcək', 'Fikirləşəcək', 'Sonra zəng', 'İmtina', 'Nömrə səhvdir', 'Bidon qaytaracaq', 'Digər'];
+const RESULTS = ['Sifariş verəcək', 'Fikirləşəcək', 'Sonra zəng et', 'Bidonu qaytaracaq', 'İmtina etdi', 'Nömrə səhvdir', 'Digər'];
 const CL = { skip: 0, talked: null, result: '' };
 // one — müştəri kartından açılanda: yalnız həmin müştəriyə qeyd yazılır
 views.calls = async (one, current) => {
@@ -28,6 +28,7 @@ views.calls = async (one, current) => {
       save: (_, el) => busy(el, async () => {
         if (CL.talked == null) return toast('Danışıldı / danışılmadı seçin');
         await send('POST', 'calls', { customer_id: c.id, talked: !!CL.talked, result: CL.result, note: val('cnote') });
+        if (CL.talked && CL.result === 'Bidonu qaytaracaq') await send('POST', 'site/followup/' + c.id, { action: 'pickup_request' }).catch(e => toast(e.message)); // artıq toplamadadırsa server deyir
         CL.talked = null; CL.result = '';
         if (one) { toast('Saxlanıldı'); return back(); }
         $('#cnote').value = ''; render();

@@ -21,6 +21,7 @@ const ROUTES: &[(&str, Perm)] = &[
     ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth), ("GET /api/panel/customers", Panel), ("POST /api/panel/followups", Panel), ("POST /api/panel/session", Panel),
     ("GET /api/orders", OD), ("GET /api/orders/:id", OD), ("POST /api/orders", Any(&["orders"])), ("PUT /api/orders/:id", OD), ("DELETE /api/orders/:id", Any(&["orders"])), ("POST /api/orders/:id/complete", OD),
     ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin), ("POST /api/expense-templates", Auth), ("DELETE /api/expense-templates/:id", Auth),
+    ("GET /api/site/customers", Any(&["calls"])), ("POST /api/site/followup/:id", Any(&["calls"])), ("GET /api/site/content", Admin), ("POST /api/site/content", Admin),
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
     ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
     ("GET /api/rtc/poll", Auth), ("POST /api/rtc/signal", Auth), ("GET /api/rtc/ice", Auth), ("GET /api/rtc/peers", Auth), ("GET /api/notifications", Auth),
@@ -250,6 +251,26 @@ async fn rtc_poll(app: &App, c: &Ctx) -> Value {
     json!({ "events": p.queue.drain(..).filter(|e| now - e["at"].as_i64().unwrap_or(0) < 60000).collect::<Vec<_>>() })
 }
 
+/// Zəng planı, bidon toplama və sayt məzmunu saytın (Node) məlumatıdır: tətbiq onu eyni serverdə saytdan soruşur, məntiq bir yerdə qalır.
+/// Kimin etdiyi X-Actor başlığı ilə gedir (base64 JSON — başlıqda yalnız ASCII ola bilər).
+async fn site(app: &App, post: bool, path: &str, c: &Ctx) -> R<Value> {
+    if app.panel_key.len() < 32 { return err(503, "Sayt bağlantısı qurulmayıb"); }
+    let who = json!({ "id": c.u["id"], "name": c.u["name"], "role": if is_admin(&c.u) { "admin" } else { "operator" } }).to_string();
+    let url = format!("{}/{path}", app.site_api);
+    let req = if post { app.http.post(url).json(&c.body) } else { app.http.get(url).query(&c.qs) };
+    let got = async {
+        let r = req.header("X-App-Key", &app.panel_key).header("X-Actor", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, who))
+            .timeout(std::time::Duration::from_secs(20)).send().await?;
+        Ok::<_, reqwest::Error>((r.status().as_u16(), r.json::<Value>().await?))
+    }.await;
+    match got {
+        Ok((200, v)) => Ok(v),
+        Ok((st @ (400 | 403 | 404 | 409), v)) => err(st, v["error"].as_str().unwrap_or("Əməliyyat alınmadı")),
+        Ok((st, _)) => { eprintln!("sayt: {path} → {st}"); err(503, "Sayt cavab vermir. Bir az sonra yoxlayın.") }
+        Err(e) => { eprintln!("sayt: {}", e.without_url()); err(503, "Sayt cavab vermir. Bir az sonra yoxlayın.") }
+    }
+}
+
 /// Saytın admin panelindəki zəng qeydləri → zəng tarixçəsi və bidon sayı. Hər qeyd yalnız bir dəfə yazılır (source_key).
 async fn import_followups(db: &mut Db, data: &Value) -> R<(i32, i64, i32)> {
     let (mut added, mut missing, mut bidon) = (0, 0, 0);
@@ -381,11 +402,14 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             "SELECT c.id, c.name, COALESCE(c.phone, '') AS phone, COALESCE(c.address, '') AS address, COALESCE(c.address_url, '') AS address_url, COALESCE(c.note, '') AS note, c.zone_id, c.canister_count,
                c.created_at, c.last_order_at, c.updated_at AS revision, b.debt::float AS debt,
                (SELECT COALESCE(sum(total_amount), 0)::float FROM orders WHERE customer_id = c.id AND status = 'completed') AS bought,
-               (SELECT COALESCE(sum(amount), 0)::float FROM payments WHERE customer_id = c.id) AS paid
+               (SELECT COALESCE(sum(amount), 0)::float FROM payments WHERE customer_id = c.id) AS paid,
+               (SELECT jsonb_agg(jsonb_build_object('talked', k.talked, 'result', k.result, 'note', k.note, 'at', k.created_at, 'by', s.name) ORDER BY k.created_at)
+                FROM calls k LEFT JOIN staff s ON s.id = k.staff_id WHERE k.customer_id = c.id AND k.source_key IS NULL) AS calls
              FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active ORDER BY c.id DESC", p![]).await?),
         "POST /api/panel/followups" => { let (added, ..) = import_followups(db, b).await?; json!({ "added": added }) }
 
-        // Sayt panelində giriş etmiş adam üçün tətbiq hesabı: ilk dəfə satıcı hüququ ilə yaranır, sonra hüquqları boss "İşçilər"dən dəyişir.
+        // Sayt panelində giriş etmiş adam üçün tətbiq hesabı: operator satıcı hüququ ilə yaranır (sonra boss "İşçilər"dən dəyişir),
+        // panelin admini (manage) super admin olur — telefonda nə varsa paneldə də olsun. Onu məhdudlaşdırmaq üçün boss hesabı söndürür.
         // Parolu yoxdur (birbaşa giriş mümkün deyil); boss söndürsə və ya silsə yenidən açılmır.
         "POST /api/panel/session" => {
             let (id, name) = (trimmed(at(b, "id")), trimmed(at(b, "name")));
@@ -397,6 +421,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             db.exec("INSERT INTO staff (name, login, pass_hash, pass_salt, role, permissions) SELECT $1, $2, 'x', 'x', 'seller', $3::jsonb
                      WHERE NOT EXISTS (SELECT 1 FROM staff WHERE login = $2 OR login LIKE $2 || '#%') ON CONFLICT DO NOTHING", p![name, &login, Value::Object(perms).to_string()]).await?;
             let Some(st) = db.row("SELECT id FROM staff WHERE login = $1 AND active", p![&login]).await? else { return err(409, "Bu hesab üçün satış və kassa bağlanıb. Boss ilə əlaqə saxlayın."); };
+            if truthy(at(b, "manage")) { db.exec("UPDATE staff SET role = 'super', permissions = '{}' WHERE id = $1::uuid AND role = 'seller'", p![s(&st["id"])]).await?; }
             let token = hex::encode(random_bytes::<32>());
             db.exec("INSERT INTO sessions (token_hash, staff_id, expires_at) VALUES ($1, $2::uuid, now() + interval '12 hours')", p![sha(&token), s(&st["id"])]).await?;
             json!({ "token": token })
@@ -681,6 +706,11 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
         "DELETE /api/stock/:id" => { db.exec("DELETE FROM stock_moves WHERE id = $1::bigint", p![&c.id]).await?; json!({}) }
 
+        "GET /api/site/customers" => site(app, false, "customers", c).await?,
+        "POST /api/site/followup/:id" => { need(c.id.chars().all(|x| x.is_ascii_digit()), "Müştəri səhvdir")?; site(app, true, &format!("customers/{}/followup", c.id), c).await? }
+        "GET /api/site/content" => site(app, false, "site", c).await?,
+        "POST /api/site/content" => site(app, true, "site", c).await?,
+
         // Zəng mərkəzi
         "GET /api/calls/next" => {
             let st = settings(db).await?;
@@ -879,7 +909,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             if u["id"] == c.id.as_str() { need(u["role"] == f.role.as_str() && f.active, "Öz rolunuzu və ya aktivliyinizi dəyişə bilməzsiniz")?; }
             else if !(staff_right(u, cur["role"].as_str().unwrap_or("")) && staff_right(u, &f.role)) { return err(403, "Bu hesabı yalnız boss dəyişə bilər"); }
             let active = f.active;
-            db.try_exec("UPDATE staff SET name=$1, login=$2, role=$3, permissions=$4::jsonb, phone=$5, zone_id=$6::int, wialon_unit_id=$7, active=$8::bool, zone_ids=$10::int[] WHERE id=$9::uuid",
+            db.try_exec("UPDATE staff SET name=$1, login=CASE WHEN login LIKE 'sayt:%' THEN login ELSE $2 END, role=$3, permissions=$4::jsonb, phone=$5, zone_id=$6::int, wialon_unit_id=$7, active=$8::bool, zone_ids=$10::int[] WHERE id=$9::uuid",
                 p![f.name, f.login, f.role, f.perms, f.phone, f.zone, f.unit, f.active, &c.id, f.zones]).await.map_err(|e| crate::db::dup(e, "Bu login artıq var"))?;
             if truthy(at(b, "password")) {
                 let pw = text(at(b, "password"));

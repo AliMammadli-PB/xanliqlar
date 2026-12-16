@@ -4,12 +4,13 @@ views.more = () => {
   const p = P(), items = [];
   if (p.debts) items.push(['debts', 'alert', 'Borclar', 'Borclu müştərilər və məbləğlər']);
   if (p.calls) items.push(['calls', 'phone', 'Zəng mərkəzi', 'Passiv müştərilərə zəng']);
+  if (p.calls) items.push(['followups', 'rotate', 'Zəng planı və bidon toplama', 'Günlük plan, qeydlər, toplama siyahısı']);
   if (p.gps) items.push(['gps', 'map', 'Canlı xəritə', 'Maşınların yeri (Wialon)']);
   items.push(['talk', 'video', 'Daxili zəng', 'İşçilərlə səsli və görüntülü zəng']);
   items.push(['cash', 'wallet', 'Kassa', 'Cibdə olan pul, xərclər']);
   if (p.stock) items.push(['stock', 'box', 'Anbar', 'Mal qəbulu, qalıq, boş bidonlar']);
   if (p.reports) items.push(['reports', 'chart', 'Hesabatlar', 'Satış, sürücü və zona üzrə']);
-  if (p.admin) items.push(['staff', 'shield', 'İşçilər', 'Sürücü, satıcı və anbardar hesabları'], ['zones', 'pin', 'Zonalar', 'Rayonlar və ərazilər'], ['products', 'drop', 'Məhsullar', 'Məhsul və qiymətlər']);
+  if (p.admin) items.push(['staff', 'shield', 'İşçilər', 'Sürücü, satıcı və anbardar hesabları'], ['zones', 'pin', 'Zonalar', 'Rayonlar və ərazilər'], ['products', 'drop', 'Məhsullar', 'Məhsul və qiymətlər'], ['siteContent', 'edit', 'Sayt məzmunu', 'Elan, kampaniya, bidon xəbərdarlığı']);
   items.push(['sync', 'rotate', 'Sinxronizasiya', SYNC_TEXT[syncState()][0] + (S.outbox.length ? ` · ${S.outbox.length} əməliyyat` : ' · oflayn nüsxə və növbə')]);
   items.push(['settings', 'gear', 'Ayarlar', 'Parametrlər və tətbiq yeniləməsi']);
   page({
@@ -135,7 +136,7 @@ views.settings = async (_, current) => {
           <div class="row2" style="margin-bottom:8px">${field('info', 'Versiya', inp('rver', '', 'placeholder="1.0.1"'))}${field('info', 'Kod', inp('rcode', '', 'type="number" placeholder="2"'))}</div>
           ${field('note', 'Yeniliklər', inp('rnotes', '', 'placeholder="Qısa təsvir"'))}
           <button class="btn ghost" data-act="publish">${ic('dl', 'sm')}Dərc et</button></div>` : ''}
-      <button class="btn danger" style="margin-top:14px" data-act="logout">Çıxış</button>`,
+      ${EMBED ? '' : '<button class="btn danger" style="margin-top:14px" data-act="logout">Çıxış</button>'}`,
     a: {
       theme: v => { store('theme', v); applyTheme(); render(); },
       check: () => { render(); toast('Yoxlanıldı'); },

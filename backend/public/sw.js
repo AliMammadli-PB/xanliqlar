@@ -1,6 +1,6 @@
 // Tətbiq qabığı: əvvəl şəbəkə, sonra offline keş. API və APK bu keşdən keçmir.
-const CACHE = 'xan-shell-v160';
-const SHELL = ['./', ...['core', 'db', 'net', 'shell', 'orders', 'customers', 'finance', 'reports', 'map', 'admin', 'calls', 'sync', 'main'].map(n => 'js/' + n + '.js'), 'app.css', 'icon.svg', 'logo.png', 'manifest.webmanifest', 'fonts/sans-400.woff2', 'fonts/sans-500.woff2',
+const CACHE = 'xan-shell-v161';
+const SHELL = ['./', ...['core', 'db', 'net', 'shell', 'orders', 'customers', 'finance', 'followups', 'reports', 'map', 'admin', 'calls', 'sync', 'main'].map(n => 'js/' + n + '.js'), 'app.css', 'icon.svg', 'logo.png', 'manifest.webmanifest', 'fonts/sans-400.woff2', 'fonts/sans-500.woff2',
   ...['overview', 'orders', 'customers', 'more', 'wallet', 'debt', 'headset', 'staff', 'zones', 'settings', 'map', 'route', 'phone', 'video', 'transit', 'bottle'].map(n => 'art/r105/' + n + '.webp')];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -139,6 +139,13 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Müştərinin bidonu = əvvəlki + satılan − qaytarılan (0-dan aşağı düşmür). Faktiki dəyişmə `orders.bidon_delta`-da saxlanır və ləğvdə eynisi geri alınır. Çatdırma `updated_at`-i də yeniləyir ki, köhnə açıq kart bidon sayının üstünə yazmasın.
 - Yerləşdirəndə `./xanliqlar-server --init` lazımdır (yeni cədvəl və sütun).
 
+## Telefon və sayt paneli bərabərdir (1.6.1)
+- Panelin admini tətbiqdə super admindir: boş bidonun sayı, hərəkətin silinməsi, işçilər, məhsullar, zonalar, ayarlar paneldə də var. Operatorlar satıcı hüququnda qalır. Admini məhdudlaşdırmaq üçün boss onun `sayt:…` hesabını söndürür; super admin hesablarını yalnız boss idarə edir.
+- Daxili admin hesabında idarəetmə yalnız panelin parolu dəyişəndən sonra açılır (Sayt məzmunu → Panelin parolu; heş `data/admin-pass.json`-dadır). Girişdə bir ünvandan 10 dəqiqədə 10 səhv cəhdə icazə var.
+- Telefonda "Zəng planı və bidon toplama" və "Sayt məzmunu" saytın öz məlumatıdır: `/api/site/*` sorğuları Node saytına ötürülür (`SITE_API`, açar `PANEL_KEY`). Yalnız onlayn işləyir.
+- Telefonun zəng mərkəzində yazılan qeydlər panelin tarixçəsində də görünür.
+- Panel istifadəçiləri (operatorlar) və panelin zəng limiti yalnız saytın super admin səhifəsindən idarə olunur.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

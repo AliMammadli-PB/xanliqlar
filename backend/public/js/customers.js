@@ -71,9 +71,10 @@ views.customer = async (id, current) => {
       <div class="card list">${c.payments.map(p => lrow(ic('coin', 'sm'), m(p.amount), `${tlabel(p.paid_at)} · ${p.method === 'cash' ? 'Nağd' : 'Köçürmə'} · ${p.staff_name || ''}`, '', '', '', 'on')).join('')
         || empty('coin', 'Ödəniş qeydi yoxdur', c.debt > 0 ? 'Borc ödəniləndə qeydlər burada görünəcək.' : '')}</div>
       ${can.calls ? `<div class="sec"><h2>Zənglər</h2><button class="btn ghost sm" style="flex:none;width:auto" data-act="callnote">${ic('plus', 'sm')}Zəng qeydi</button></div>
+      <button class="btn tonal sm" data-act="fu" style="margin-bottom:10px">${ic('rotate', 'sm')}Zəng statusu və bidon toplama</button>
       <div class="card list">${(c.calls || []).map(k => lrow(ic('phone', 'sm'), k.result || (k.talked ? 'Danışıldı' : 'Danışılmadı'), [tlabel(k.created_at), k.staff_name, k.note].filter(Boolean).join(' · '), '', '', '', k.talked ? 'on' : '')).join('')
         || empty('phone', 'Zəng qeydi yoxdur')}</div>` : ''}`,
-    a: { callnote: () => go('calls', c), order: () => go('newOrder', { customer: c }), pay: () => go('pay', c), edit: () => go('custForm', c), call: () => callMenu(c.phone),
+    a: { fu: (_, el) => busy(el, async () => { const r = await get('site/customers?id=' + c.id); r.customers[0] ? await fuMenu(r.customers[0], r.settings) : toast('Müştəri tapılmadı'); }), callnote: () => go('calls', c), order: () => go('newOrder', { customer: c }), pay: () => go('pay', c), edit: () => go('custForm', c), call: () => callMenu(c.phone),
       copy: async v => { try { await navigator.clipboard.writeText(v); toast('Nömrə kopyalandı'); } catch { toast(v); } } },
   });
 };

@@ -34,6 +34,8 @@ pub struct App {
     pub turn_urls: Vec<String>,
     pub turn_secret: String,
     pub panel_key: String,
+    pub site_api: String,
+    pub http: reqwest::Client,
     pub gps: tokio::sync::Mutex<gps::Gps>,
     // ponytail: növbələr və giriş sayğacı yaddaşdadır, bir proses üçündür; server yenidən başlayanda davam edən zəngin siqnalı itir.
     pub rtc: Mutex<HashMap<String, Peer>>,
@@ -279,6 +281,7 @@ async fn run() -> Result<(), String> {
     let app = Arc::new(App {
         pool, releases: dir.join("releases"), public, asset_v: asset_v.to_string(),
         turn_urls: env("TURN_URLS").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(), turn_secret: env("TURN_SECRET"), panel_key: env("PANEL_KEY"),
+        site_api: Some(env("SITE_API")).filter(|s| !s.is_empty()).unwrap_or("http://127.0.0.1:3040/api/admin".into()), http: reqwest::Client::new(),
         gps: tokio::sync::Mutex::new(gps::Gps::new(wialon, env("WIALON_TOKEN"))),
         rtc: Mutex::default(), logins: Mutex::default(),
     });
