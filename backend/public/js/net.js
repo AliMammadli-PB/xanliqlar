@@ -208,6 +208,16 @@ function applyLocal(op) {
     const c = cust(m[1]);
     op.label = 'Müştəri dəyişikliyi · ' + b.name;
     if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, ...(b.addresses ? { addresses: b.addresses } : {}), note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0 });
+  } else if ((m = /^orders\/(-?\d+)$/.exec(op.path)) && op.method === 'PUT') { // çatdırmadan əvvəl dəyişən say / ünvan
+    const o = snap?.orders.find(x => x.id === +m[1]);
+    op.label = `Sifariş dəyişikliyi · ${o?.customer_name || '#' + m[1]}`;
+    if (!o) return;
+    if (b.items) {
+      o.items = b.items.map(i => { const p = S.boot.products.find(x => x.id === i.product_id), old = o.items.find(x => x.product_id === i.product_id); return { product_id: p.id, name: p.name, qty: i.qty, unit_price: +(i.unit_price ?? old?.unit_price ?? cust(o.customer_id)?.prices?.[p.id] ?? p.price), is_canister: p.is_canister }; });
+      o.total_amount = round2(o.items.reduce((s, i) => s + i.qty * i.unit_price, 0));
+    }
+    if (b.address !== undefined) Object.assign(o, { address: b.address || o.address, address_url: b.address_url });
+    if (b.plan_date) o.plan_date = b.plan_date;
   } else op.label = `${op.method} ${op.path}`;
   if (snap) kv.set('snap', snap);
 }

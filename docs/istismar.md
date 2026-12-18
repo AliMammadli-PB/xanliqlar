@@ -106,7 +106,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 ## Müştərinin bir neçə ünvanı (1.4.0)
 - Müştəri bir qeyddir: əsas ünvan `customers.address` və s. sütunlarda, əlavə ünvanlar `customers.addresses` (jsonb: ünvan, keçid, zona; ən çox 10). Zona hər ünvandan avtomatik tapılır.
 - Sifariş yaradanda müştərinin ünvanları siyahı kimi çıxır, seçilən ünvan sifarişdə `orders.address/address_url` kimi donur (müştərinin ünvanı sonra dəyişsə də sifariş qalır). Seçim zonanı da dəyişir; sürücüyə həmin ünvan və Waze keçidi görünür.
-- Sifarişin ünvanı yaradılandan sonra dəyişdirilmir (səhv olsa sifarişi silib yenidən yaradın).
+- Gözləyən sifarişin ünvanı və xəritə keçidi sifariş kartında dəyişir (1.6.2): yalnız həmin sifarişə yazılır, mətn dəyişibsə zona yenidən tapılır; müştərinin kartında keçid boşdursa ora da düşür.
 
 - **1.4.1:** sifarişi yalnız "Bütün sifarişlər" icazəsi olanlar (admin, satıcı) yaradır; sürücü öz sifarişini çatdırır, gününü və sayını dəyişir, amma yenisini yarada bilmir.
 
@@ -142,9 +142,16 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 ## Telefon və sayt paneli bərabərdir (1.6.1)
 - Panelin admini tətbiqdə super admindir: boş bidonun sayı, hərəkətin silinməsi, işçilər, məhsullar, zonalar, ayarlar paneldə də var. Operatorlar satıcı hüququnda qalır. Admini məhdudlaşdırmaq üçün boss onun `sayt:…` hesabını söndürür; super admin hesablarını yalnız boss idarə edir.
 - Daxili admin hesabında idarəetmə yalnız panelin parolu dəyişəndən sonra açılır (Sayt məzmunu → Panelin parolu; heş `data/admin-pass.json`-dadır). Girişdə bir ünvandan 10 dəqiqədə 10 səhv cəhdə icazə var.
+- **Satışda qiyməti dəyişmək** ayrıca icazədir (`prices`): panelin admininə həmişə verilir (parol şərti yoxdur), boss istənilən işçiyə "İşçilər"dən verə bilər. Dəyişən qiymət həmin müştəri üçün yadda qalır; məhsulun ümumi qiyməti yalnız boss/super admindədir.
 - Telefonda "Zəng planı və bidon toplama" və "Sayt məzmunu" saytın öz məlumatıdır: `/api/site/*` sorğuları Node saytına ötürülür (`SITE_API`, açar `PANEL_KEY`). Yalnız onlayn işləyir.
 - Telefonun zəng mərkəzində yazılan qeydlər panelin tarixçəsində də görünür.
 - Panel istifadəçiləri (operatorlar) və panelin zəng limiti yalnız saytın super admin səhifəsindən idarə olunur.
+
+## 1.6.2
+- Xəritə keçidi heç vaxt özü silinmir: yeni satışda ünvan dəyişəndə yalnız xəbərdarlıq çıxır; `PUT /api/customers` keçidi yalnız `address_url` sahəsi göndəriləndə dəyişir.
+- Müştəri kartında ünvan dəyişəndə zona "Avtomatik"ə qayıdır (əl ilə seçmək olar).
+- Sifariş kartında say və ya qiymət dəyişəndə məbləğ, alınacaq pul və qaytarılan bidon dərhal yenilənir; saxlanmamış dəyişiklik "Çatdırıldı" basanda özü yazılır (oflayn da).
+- Bildiriş siyahısı son 3 günün sifarişləridir və kəsilmir (əvvəl 20 ilə kəsilirdi: biri ləğv olunanda köhnə sifariş "yeni" kimi təkrar bildirilirdi). Sürücü yalnız ona təyin olunmuş sifarişləri alır.
 
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.

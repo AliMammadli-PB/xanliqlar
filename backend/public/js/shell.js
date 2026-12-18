@@ -255,7 +255,7 @@ function resetNotices() {
 }
 
 function noticeItems() {
-  const items = [...notices.items], release = S.boot?.release, app = shell();
+  const items = notices.items.slice(0, 30), release = S.boot?.release, app = shell();
   if (release?.version && (!app || release.versionCode > app.code)) {
     items.unshift({ key: 'release:' + release.versionCode, kind: 'release', label: 'Android ' + release.version + ' hazırdır',
       detail: 'Tətbiqi yenilə', at: release.publishedAt });

@@ -59,13 +59,22 @@ views.noticeOrder = async (id, current) => {
 views.order = o => {
   const st = ostatus(o), canisters = (o.items || []).filter(i => i.is_canister).reduce((s, i) => s + i.qty, 0);
   const oldDebt = round2(Math.max(0, st === 'pending' ? +o.debt + +o.paid : o.debt - o.total_amount + o.paid)); // gözləyən satışda o.paid — qabaqcadan alınan pul, borcdan artıq çıxılıb
-  const rest = round2(Math.max(0, o.total_amount - o.paid)), due = round2(rest + oldDebt);
   const X = views.order.x = views.order.x?.id === o.id ? views.order.x : { id: o.id, returned: o.pickup && !canisters ? o.canister_count || 1 : canisters, method: 'cash',
-    date: o.plan_date, driver: o.driver_id || '', prices: {}, items: Object.fromEntries((o.items || []).map(i => [i.product_id, i.qty])) };
+    date: o.plan_date, driver: o.driver_id || '', prices: {}, address: o.address || '', url: o.address_url || '', items: Object.fromEntries((o.items || []).map(i => [i.product_id, i.qty])) };
   const pending = st === 'pending', can = P(), mine = can.deliver || can.orders;
   const prods = S.boot.products.filter(p => p.active || X.items[p.id]);
-  const keep = () => { if ($('#paid')) X.paid = $('#paid').value; if ($('#odate')) X.date = val('odate'); if ($('#odriver')) X.driver = val('odriver'); };
+  const keep = () => { if ($('#paid')) X.paid = $('#paid').value; if ($('#oaddr')) { X.address = $('#oaddr').value; X.url = $('#ourl').value; } if ($('#odate')) X.date = val('odate'); if ($('#odriver')) X.driver = val('odriver'); };
   const pr = p => +(X.prices[p.id] ?? (o.items || []).find(i => i.product_id === p.id)?.unit_price ?? p.price);
+  // Say və ya qiymət dəyişəndə məbləğ dərhal yenilənir; saxlanmamış dəyişiklik çatdıranda özü yazılır
+  const lines = pending && mine ? prods.filter(p => X.items[p.id] > 0).map(p => ({ product_id: p.id, name: p.name, qty: X.items[p.id], unit_price: pr(p), is_canister: p.is_canister })) : o.items || [];
+  const changed = pending && mine && JSON.stringify(lines.map(i => [i.product_id, i.qty, +i.unit_price])) !== JSON.stringify((o.items || []).map(i => [i.product_id, i.qty, +i.unit_price]));
+  const total = changed ? round2(lines.reduce((s, i) => s + i.qty * i.unit_price, 0)) : +o.total_amount;
+  const rest = round2(Math.max(0, total - o.paid)), due = round2(rest + oldDebt);
+  const edits = () => { // yalnız dəyişən sahələr göndərilir
+    const items = lines.map(i => ({ product_id: i.product_id, qty: i.qty, ...(X.prices[i.product_id] !== undefined ? { unit_price: X.prices[i.product_id] } : {}) }));
+    const url = (/https?:\/\/\S+/.exec(X.url) || [X.url.trim()])[0], addr = X.address.trim();
+    return { ...(changed ? { items } : {}), ...(addr !== (o.address || '') || url !== (o.address_url || '') ? { address: addr, address_url: url } : {}) };
+  };
   const del = `<button class="btn danger" data-act="del">${ic('close', 'sm')}Sil</button>`;
   page({
     title: `Sifariş <b class="num">${oid(o)}</b>`,
@@ -75,11 +84,12 @@ views.order = o => {
         <div class="row2">${o.phone ? `<button type="button" class="btn tonal sm" data-act="call">${ic('phone', 'sm')}Zəng</button>` : ''}
           <a class="btn ghost sm" href="${esc(mapUrl(o))}" target="_blank" rel="noopener">${ic('map', 'sm')}Yol göstər</a></div></div>
       <div class="card">
-        ${(o.items || []).map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('') || (o.pickup ? '<div class="line"><span class="k">Satışsız tapşırıq</span><span class="v">Boş bidon götürmə</span></div>' : '')}
+        ${lines.map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('') || (o.pickup ? '<div class="line"><span class="k">Satışsız tapşırıq</span><span class="v">Boş bidon götürmə</span></div>' : '')}
         ${pending && (canisters || o.pickup) ? `<div class="line"><span class="k">${canisters ? 'Boş bidon qaytarıldı' : 'Götürülən boş bidon'}</span><span class="stepper"><button data-act="ret" data-arg="-1">−</button><b class="num">${X.returned}</b><button data-act="ret" data-arg="1">+</button></span></div>` : ''}
         ${oldDebt ? `<div class="line"><span class="k">Köhnə borc</span><span class="v debt num">+${m(oldDebt)}</span></div>` : ''}
         ${pending && +o.paid ? `<div class="line"><span class="k">Qabaqcadan ödənilib</span><span class="v num">−${m(o.paid)}</span></div>` : ''}
         <div class="total"><span class="k">${pending ? 'Ödəniləcək' : 'Sifariş məbləği'}</span><span class="v num">${m(pending ? due : o.total_amount)}</span></div>
+        ${changed ? `<p class="hint" style="margin:6px 0 0">Say dəyişib: sifariş ${m(o.total_amount)} → <b class="num">${m(total)}</b></p>` : ''}
         ${!pending && st !== 'cancelled' ? `<div class="line" style="margin-top:8px"><span class="k">Ödənilib</span><span class="v num">${m(o.paid)}</span></div>
           ${can.orders && o.paid_by ? `<div class="line"><span class="k">Ödənişi qəbul edən</span><span class="v">${esc(o.paid_by)}</span></div>` : ''}
           ${o.returned != null ? `<div class="line"><span class="k">Qaytarılan boş bidon</span><span class="v num">${o.returned}</span></div>` : ''}` : ''}
@@ -96,6 +106,8 @@ views.order = o => {
         <h2 class="group">Dəyişiklik</h2>
         ${prods.map(p => field('drop', m(pr(p)), `<b>${esc(p.name)}</b>`, `${priceBtn(p.id)}<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1">−</button><b class="num">${X.items[p.id] || 0}</b><button type="button" data-act="qty" data-arg="${p.id}:1">+</button></span>`)).join('')}
         ${field('cal', 'Plan günü', inp('odate', X.date, 'type="date"'))}
+        ${field('pin', 'Ünvan', `<textarea id="oaddr" rows="2">${esc(X.address)}</textarea>`)}
+        ${field('map', 'Ünvan linki (xəritə keçidi)', inp('ourl', X.url, 'inputmode="url" placeholder="Waze və ya Google Maps linki"'))}
         ${can.orders ? field('truck', 'Sürücü', sel('odriver', S.boot.drivers, X.driver, 'Təyin edilməyib'), chev) : ''}
         <div class="row2"><button class="btn ghost" data-act="save">Dəyişikliyi saxla</button>${can.orders ? `<button class="btn danger" data-act="cancel">Ləğv et</button>` : ''}</div>
         ${can.orders ? `<div class="row2" style="margin-top:8px">${del}</div>` : ''}` : ''}
@@ -106,22 +118,30 @@ views.order = o => {
     a: {
       call: () => callMenu(o.phone),
       ret: v => { keep(); X.returned = Math.max(0, X.returned + +v); render(); },
-      qty: v => { keep(); const [id, d] = v.split(':'); X.items[id] = Math.max(0, (X.items[id] || 0) + +d); render(); },
+      qty: v => { // alınan məbləğə və qaytarılan bidona əl dəyməyibsə, onlar da sayla birlikdə dəyişir
+        keep(); if (+X.paid === rest) delete X.paid;
+        const [id, d] = v.split(':'), was = X.items[id] || 0; X.items[id] = Math.max(0, was + +d);
+        if (prods.find(p => p.id === +id)?.is_canister) X.returned = Math.max(0, X.returned + X.items[id] - was);
+        render();
+      },
       amt: v => { $('#paid').value = v; },
       method: v => { keep(); X.method = v; render(); },
       deliver: (_, el) => busy(el, async () => {
         const paid = parseFloat($('#paid').value || '0');
         if (!(paid >= 0)) return toast('Məbləğ səhvdir');
+        keep(); const e = edits();
+        if (e.items && !e.items.length && !o.pickup) return toast('Məhsul sayı 0-dır');
+        if (Object.keys(e).length) await send('PUT', `orders/${o.id}`, e, true);
         const r = await send('POST', `orders/${o.id}/complete`, { paid, method: X.method, returned: X.returned, pay_uuid: uuid() }, true);
         views.order.x = null; haptic(1); if (r.queued) { S.done[o.id] = 1; kv.set('done', S.done); } else toast(o.pickup && !canisters ? 'Bidon götürüldü' : 'Sifariş tamamlandı');
         back();
       }),
-      price: async v => { keep(); const p = prods.find(x => x.id === +v), n = await askPrice(p, pr(p)); if (n !== undefined) { X.prices[v] = n; render(); } },
+      price: async v => { keep(); if (+X.paid === rest) delete X.paid; const p = prods.find(x => x.id === +v), n = await askPrice(p, pr(p)); if (n !== undefined) { X.prices[v] = n; render(); } },
       save: (_, el) => busy(el, async () => {
         keep();
-        const items = Object.entries(X.items).filter(([, q]) => q > 0).map(([product_id, qty]) => ({ product_id: +product_id, qty, ...(X.prices[product_id] !== undefined ? { unit_price: X.prices[product_id] } : {}) }));
-        if (!items.length && !o.pickup) return toast('Məhsul sayı 0-dır');
-        await send('PUT', `orders/${o.id}`, { plan_date: X.date, items, ...(can.orders ? { driver_id: X.driver || null } : {}) });
+        const e = edits();
+        if (e.items && !e.items.length && !o.pickup) return toast('Məhsul sayı 0-dır');
+        await send('PUT', `orders/${o.id}`, { plan_date: X.date, ...e, ...(can.orders ? { driver_id: X.driver || null } : {}) });
         views.order.x = null; toast('Saxlanıldı'); back();
       }),
       cancel: async () => {
@@ -246,11 +266,11 @@ views.newOrder = N => {
   document.querySelectorAll('[data-qty]').forEach(i => { i.oninput = () => { N.items[i.dataset.qty] = Math.max(0, Math.min(999, parseInt(i.value, 10) || 0)); paint(); }; i.onfocus = () => i.select(); });
   if ($('#ndriver')) $('#ndriver').onchange = () => { keep(); render(); };
   $('#npick').onchange = () => { keep(); render(); };
-  $('#naddr').onchange = () => { // başqa ünvana köhnə xəritə nöqtəsi və zona qalmasın
+  $('#naddr').onchange = () => { // başqa ünvana köhnə zona qalmasın; xəritə keçidi yalnız əl ilə silinir
     const old = addrs[N.addr || 0], now = val('naddr');
     if (!old?.address || now.startsWith(old.address)) return;
     $('#nzone').value = '';
-    if (old.address_url && val('nurl') === old.address_url) { $('#nurl').value = ''; toast('Ünvan dəyişdi — köhnə xəritə keçidi silindi'); }
+    if (old.address_url && val('nurl') === old.address_url) toast('Ünvan dəyişdi — xəritə keçidi köhnə ünvanındır, lazımdırsa dəyişin');
   };
   const q = $('#ncust');
   if (!q) return;

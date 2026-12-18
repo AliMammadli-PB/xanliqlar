@@ -386,8 +386,9 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             }
             let zone = body_zone(db, b, &f.address).await?;
             let extra = extra_addrs(db, b).await?;
-            match db.row("UPDATE customers SET name=$1, phone=$2, address=$3, address_url=$4, note=$5, canister_count=$6::int, zone_id=$7::int, addresses=COALESCE($9::jsonb, addresses), updated_at=now()
-                          WHERE id=$8::bigint RETURNING id", p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, &c.id, extra]).await? {
+            // xəritə keçidi yalnız açıq-aşkar göndəriləndə dəyişir (sahəsiz sorğu onu silməsin)
+            match db.row("UPDATE customers SET name=$1, phone=$2, address=$3, address_url=CASE WHEN $10::bool THEN $4 ELSE address_url END, note=$5, canister_count=$6::int, zone_id=$7::int, addresses=COALESCE($9::jsonb, addresses), updated_at=now()
+                          WHERE id=$8::bigint RETURNING id", p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, &c.id, extra, b.get("address_url").is_some()]).await? {
                 Some(r) => r,
                 None => return err(404, "Müştəri tapılmadı"),
             }
@@ -417,10 +418,12 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let login = format!("sayt:{id}");
             let seller = ["customers", "customers_edit", "orders", "payments", "calls", "debts", "gps"];
             let full = truthy(at(b, "full"));
-            let perms: Map<String, Value> = PERMS.iter().map(|p| (p.to_string(), json!(seller.contains(p) || (full && ["reports", "stock"].contains(p))))).collect();
+            let perms: Map<String, Value> = PERMS.iter().map(|p| (p.to_string(), json!(seller.contains(p) || (full && ["reports", "stock", "prices"].contains(p))))).collect();
             db.exec("INSERT INTO staff (name, login, pass_hash, pass_salt, role, permissions) SELECT $1, $2, 'x', 'x', 'seller', $3::jsonb
                      WHERE NOT EXISTS (SELECT 1 FROM staff WHERE login = $2 OR login LIKE $2 || '#%') ON CONFLICT DO NOTHING", p![name, &login, Value::Object(perms).to_string()]).await?;
             let Some(st) = db.row("SELECT id FROM staff WHERE login = $1 AND active", p![&login]).await? else { return err(409, "Bu hesab üçün satış və kassa bağlanıb. Boss ilə əlaqə saxlayın."); };
+            // 1.6.1-dən əvvəl yaranmış panel admini: satışda qiymət icazəsi (boss söndürübsə toxunulmur)
+            if full { db.exec("UPDATE staff SET permissions = permissions || '{\"prices\": true}' WHERE id = $1::uuid AND role = 'seller' AND permissions->'prices' IS NULL", p![s(&st["id"])]).await?; }
             if truthy(at(b, "manage")) { db.exec("UPDATE staff SET role = 'super', permissions = '{}' WHERE id = $1::uuid AND role = 'seller'", p![s(&st["id"])]).await?; }
             let token = hex::encode(random_bytes::<32>());
             db.exec("INSERT INTO sessions (token_hash, staff_id, expires_at) VALUES ($1, $2::uuid, now() + interval '12 hours')", p![sha(&token), s(&st["id"])]).await?;
@@ -496,7 +499,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                      GROUP BY s.id ORDER BY count(o.id), s.name LIMIT 1", p![z, plan.clone()]).await?;
                 if let Some(d) = pick { driver = s(&d["id"]); driver_name = d["name"].clone(); }
             }
-            let (total, lines) = order_lines(db, items, &Value::Null, s(&cust["id"]), is_admin(u)).await?;
+            let (total, lines) = order_lines(db, items, &Value::Null, s(&cust["id"]), can(u, "prices")).await?;
             let o = db.row(
                 "INSERT INTO orders (client_uuid, customer_id, driver_id, zone_id, plan_date, total_amount, note, created_by, pickup, address, address_url)
                  VALUES ($1::uuid,$2::bigint,$3::uuid,$4::int,$5::date,$6::numeric,$7,$8::uuid,$9::bool,$10,$11) RETURNING id, driver_id",
@@ -531,9 +534,22 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let date = if is_date(at(b, "plan_date")) { s(at(b, "plan_date")) } else { s(&o["plan_date"]) };
             let driver = match b.get("driver_id").filter(|_| admin) { Some(d) => s(d).filter(|_| is_uuid(d)), None => s(&o["driver_id"]) };
             db.exec("UPDATE orders SET status=$1, plan_date=$2::date, driver_id=$3::uuid WHERE id=$4::bigint", p![status, date, driver, id.clone()]).await?;
+            // Ünvan və xəritə keçidi: yalnız bu sifarişə yazılır. Mətn dəyişibsə zona yenidən ünvandan tapılır; müştərinin kartında keçid boşdursa ora da düşür.
+            if b.get("address").is_some() || b.get("address_url").is_some() {
+                let cur = db.row("SELECT COALESCE(o.address, c.address, '') AS address, o.address IS NULL AS own, COALESCE(c.address_url, '') AS card_url, COALESCE(CASE WHEN o.address IS NULL THEN c.address_url ELSE o.address_url END, '') AS url FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1::bigint", p![id.clone()]).await?.unwrap_or(Value::Null);
+                let old = text(&cur["address"]);
+                let url = match b.get("address_url") { Some(v) => first_url(&text(v)), None => text(&cur["url"]) }; // göndərilməyən keçid silinmir
+                let addr = Some(trimmed(at(b, "address"))).filter(|a| !a.is_empty()).unwrap_or(old.clone());
+                need(addr.chars().count() <= 2000 && url.chars().count() <= 2048, "Ünvan çox uzundur")?;
+                let zone = if addr != old { detect_zone(db, &addr).await? } else { None };
+                db.exec("UPDATE orders SET address = $1, address_url = $2, zone_id = COALESCE($3::int, zone_id) WHERE id = $4::bigint", p![&addr, &url, zone, id.clone()]).await?;
+                if truthy(&cur["own"]) && addr == old && text(&cur["card_url"]).is_empty() && !url.is_empty() {
+                    db.exec("UPDATE customers SET address_url = $1, updated_at = now() WHERE id = $2::bigint", p![&url, s(&o["customer_id"])]).await?;
+                }
+            }
             if let Some(items) = b.get("items").and_then(Value::as_array).filter(|a| !a.is_empty() || truthy(&o["pickup"])) {
                 let old = db.rows("SELECT product_id, unit_price FROM order_items WHERE order_id = $1::bigint", p![id.clone()]).await?;
-                let (total, lines) = order_lines(db, items, &Value::Array(old), s(&o["customer_id"]), is_admin(u)).await?;
+                let (total, lines) = order_lines(db, items, &Value::Array(old), s(&o["customer_id"]), can(u, "prices")).await?;
                 db.exec("DELETE FROM order_items WHERE order_id = $1::bigint", p![id.clone()]).await?;
                 for (pid, qty, price) in lines {
                     db.exec("INSERT INTO order_items (order_id, product_id, qty, unit_price) VALUES ($1::bigint,$2::int,$3::int,$4::numeric)", p![id.clone(), pid, qty, price]).await?;
@@ -873,9 +889,9 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let orders = if all || can(u, "deliver") { db.rows(
                 "SELECT o.id, c.name, o.created_at
                  FROM orders o JOIN customers c ON c.id = o.customer_id
-                 WHERE o.status <> 'cancelled' AND o.created_at >= now() - interval '14 days'
+                 WHERE o.status <> 'cancelled' AND o.created_at >= now() - interval '3 days'
                    AND ($1::uuid IS NULL OR o.driver_id = $1::uuid)
-                 ORDER BY o.created_at DESC, o.id DESC LIMIT 20", p![if all { None } else { uid.clone() }]).await? } else { vec![] };
+                 ORDER BY o.created_at DESC, o.id DESC LIMIT 300", p![if all { None } else { uid.clone() }]).await? } else { vec![] };
             let missed = db.rows(
                 "SELECT c.id, c.video, c.created_at, s.name
                  FROM staff_calls c JOIN staff s ON s.id = c.from_id
@@ -887,7 +903,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             items.extend(missed.iter().map(|m| json!({ "key": format!("missed:{}", text(&m["id"])), "kind": "missed",
                 "label": if truthy(&m["video"]) { "Buraxılmış görüntülü zəng" } else { "Buraxılmış səsli zəng" }, "detail": m["name"], "at": m["created_at"] })));
             items.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
-            items.truncate(25);
+            // siyahı kəsilmir: cihaz "görülmüş"ləri bu siyahıdan tanıyır, kəsiləndə köhnə sifariş yenidən "yeni" kimi bildirilirdi
             json!({ "items": items, "release": app.latest_release() })
         }
 

@@ -148,10 +148,10 @@ const zns = x => zoneIds(x).map(zn).join(', ') || 'Zonasız';
 // Qiymət: bu sifarişdə yazılan → müştərinin xüsusi qiyməti → məhsulun qiyməti
 const priceOf = (p, c, over) => +(over?.[p.id] ?? c?.prices?.[p.id] ?? p.price);
 const askPrice = async (p, cur) => { const r = await askText(`${p.name} — qiymət`, cur, 'Qiymət (₼)', 'inputmode="decimal"'); if (r === undefined) return; const n = parseFloat(String(r).replace(',', '.')); if (n >= 0) return n; toast('Qiymət səhvdir'); };
-const priceBtn = id => P().admin ? `<button type="button" class="tag" data-act="price" data-arg="${id}" style="border:0;font:inherit;margin-right:8px">qiymət</button>` : '';
+const priceBtn = id => P().prices ? `<button type="button" class="tag" data-act="price" data-arg="${id}" style="border:0;font:inherit;margin-right:8px">qiymət</button>` : '';
 const myZones = () => U().role === 'driver' ? zoneIds(U()) : [];
 const ROLE = { boss: 'Boss', super: 'Super admin', seller: 'Satıcı', driver: 'Sürücü', warehouse: 'Anbardar' };
 // İşçi hesabları: boss hamını (super admin daxil) idarə edir və silir; super admin yalnız satıcı, sürücü və anbardarı
 const staffRight = s => ['seller', 'driver', 'warehouse'].includes(s.role) || (U().role === 'boss' && s.role === 'super');
-const PERM_LABEL = { customers: 'Müştəriləri görmək', customers_edit: 'Müştəri yaratmaq / dəyişmək', orders: 'Bütün sifarişlər (yarat, təyin et)', deliver: 'Çatdırma (öz sifarişləri)', payments: 'Ödəniş almaq', calls: 'Zəng mərkəzi', debts: 'Borclar', reports: 'İcmal və hesabatlar', gps: 'Canlı xəritə', stock: 'Anbar' };
+const PERM_LABEL = { prices: 'Satışda qiyməti dəyişmək', customers: 'Müştəriləri görmək', customers_edit: 'Müştəri yaratmaq / dəyişmək', orders: 'Bütün sifarişlər (yarat, təyin et)', deliver: 'Çatdırma (öz sifarişləri)', payments: 'Ödəniş almaq', calls: 'Zəng mərkəzi', debts: 'Borclar', reports: 'İcmal və hesabatlar', gps: 'Canlı xəritə', stock: 'Anbar' };
 const ROLE_DEFAULTS = { seller: ['customers', 'customers_edit', 'orders', 'payments', 'calls', 'debts', 'gps'], driver: ['customers', 'deliver', 'payments', 'debts', 'gps'] };

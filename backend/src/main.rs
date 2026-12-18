@@ -72,7 +72,7 @@ pub fn hash_pass(pw: &str, salt: &str) -> String {
 }
 pub fn new_pass(pw: &str) -> (String, String) { let salt = hex::encode(random_bytes::<16>()); let hash = hash_pass(pw, &salt); (salt, hash) }
 
-pub const PERMS: [&str; 10] = ["customers", "customers_edit", "orders", "deliver", "payments", "calls", "debts", "reports", "gps", "stock"];
+pub const PERMS: [&str; 11] = ["customers", "customers_edit", "orders", "deliver", "payments", "calls", "debts", "reports", "gps", "stock", "prices"];
 /// Boss və super admin: idarəetmə bölmələri. Fərq yalnız işçi hesablarındadır (bax: routes, "işçi hüquqları").
 pub fn is_admin(u: &Value) -> bool { matches!(u["role"].as_str(), Some("super" | "boss")) }
 pub fn can(u: &Value, p: &str) -> bool {

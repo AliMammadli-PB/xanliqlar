@@ -138,4 +138,5 @@ views.custForm = c => {
       del: async () => { if (await ask('Müştəri silinsin?', 'Bu əməliyyat geri qaytarılmır.', 'Sil', true)) { await send('DELETE', 'customers/' + c.id); history.go(-2); S.stack.pop(); } },
     },
   });
+  $('#faddr').onchange = () => { if (c && val('faddr') !== (c.address || '')) $('#fzone').value = ''; }; // ünvan dəyişdi → zona yenidən ünvandan tapılır (əl ilə seçmək olar)
 };
