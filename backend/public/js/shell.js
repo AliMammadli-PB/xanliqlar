@@ -332,6 +332,7 @@ function openNotice(item) {
   closeNotices(() => {
     if (item.kind === 'order') go('noticeOrder', item.id);
     else if (item.kind === 'missed') go('talk');
+    else if (item.kind === 'request') go('requests');
     else if (item.kind === 'release') go('settings');
     else go('sync');
   });

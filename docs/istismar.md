@@ -153,6 +153,18 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Sifariş kartında say və ya qiymət dəyişəndə məbləğ, alınacaq pul və qaytarılan bidon dərhal yenilənir; saxlanmamış dəyişiklik "Çatdırıldı" basanda özü yazılır (oflayn da).
 - Bildiriş siyahısı son 3 günün sifarişləridir və kəsilmir (əvvəl 20 ilə kəsilirdi: biri ləğv olunanda köhnə sifariş "yeni" kimi təkrar bildirilirdi). Sürücü yalnız ona təyin olunmuş sifarişləri alır.
 
+## 1.7.0
+- **Koordinat:** müştərinin Waze linkində (`waze.com/ul/h<geohash>`) və Google linkində (`@lat,lng`) yer var; `customers.lat/lng` hər yazıda və server açılanda yenilənir.
+- **Zona:** koordinat varsa 3 km içində ən yaxın 7 zonalı müştərinin çoxluğu (ən azı 3), yoxdursa ünvandakı açar sözlər. `./xanliqlar-server --fill-zones` yalnız zonasız müştəriləri doldurur (zonası olan müştərilərdə yoxlama: 90% eyni).
+- **Marşrut:** Sifarişlər → "Marşrut" (günün gözləyən, linkli sifarişləri): ən yaxın qonşu + 2-opt, Google Maps-də 10 ünvanlıq keçidlər (başlanğıc — telefonun yeri).
+- **Müştərilər xəritədə**, **Vaxtı çatanlar** (son çatdırılan + öz orta aralığı və ya daimi gün; WhatsApp hazır mətnlə), **Gün sonu** (sürücü üzrə çatdırma, pul, boş bidon).
+- **Daimi sifariş:** müştəri kartında "hər N gündə M bidon". Server hər 30 dəqiqədə yoxlayır: son sifarişdən (ləğv daxil) N gün keçib və gözləyən yoxdursa bu günə sifariş yaradır, zonanın sürücüsünə təyin edir (qeyd "Daimi sifariş").
+- **Jurnal** (`audit`): GET-dən başqa hər uğurlu əməliyyat — kim, nə, nə vaxt; silinəndə əvvəlki vəziyyət. Parol və şəkil yazılmır. 1 il saxlanır. Yalnız boss/super admin.
+- **Təkrar müştərilər:** eyni telefon (son 9 rəqəm). Birləşdirmə sifariş, ödəniş, zəng, xüsusi qiyməti köçürür, bidon və açılış borcunu toplayır, ünvanları əlavə ünvan edir; ikinci kart passiv, `merged_into` ilə. Saytın panelindəki köhnə zəng qeydləri ikinci kartın nömrəsində qalır.
+- **Sifarişin şəkli** (`order_photos`, ≤1280 px JPEG): kamera və ya qalereya (APK-da fayl seçimi 1.7.0 qabığındadır).
+- **Saytdan sifariş:** xanliqlar.az səbət formasında WhatsApp ilə yanaşı `POST /api/order-request` (bir ünvandan 10 dəqiqədə 5, eyni nömrədən 30 dəqiqədə bir sorğu) → `order_requests` → Sifarişlər siyahısında banner və "Saytdan sifarişlər".
+- **Panel:** admin hesabına idarəetmə parol dəyişmədən açılır (sahibin qərarı, 19.12.2026).
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

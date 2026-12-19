@@ -30,7 +30,8 @@ import androidx.webkit.WebViewAssetLoader;
 public class MainActivity extends Activity {
     static final String HOME = BuildConfig.HOME;
     static final Uri HOME_URI = Uri.parse(HOME);
-    private static final int REQUEST_MEDIA = 1, REQUEST_NOTIFY = 2;
+    private static final int REQUEST_MEDIA = 1, REQUEST_NOTIFY = 2, REQUEST_FILE = 3;
+    private android.webkit.ValueCallback<Uri[]> pendingFile;   // sifarişə şəkil: qalereyadan seçim
     static volatile boolean visible;   // ekran açıqdır → arxa fon xidməti (LinkService) bildiriş göstərmir
     private boolean inCall;
     private static final java.util.Map<String, String> MIME = new java.util.HashMap<>();
@@ -113,6 +114,15 @@ public class MainActivity extends Activity {
             @Override
             public void onPermissionRequestCanceled(PermissionRequest request) {
                 if (pendingMedia == request) pendingMediaCanceled = true;
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (pendingFile != null) pendingFile.onReceiveValue(null);
+                pendingFile = callback;
+                try { startActivityForResult(params.createIntent(), REQUEST_FILE); }
+                catch (Exception e) { pendingFile = null; return false; }
+                return true;
             }
         });
         web.setWebViewClient(new WebViewClient() {
@@ -203,6 +213,14 @@ public class MainActivity extends Activity {
                 startActivity(new Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:" + getPackageName())));
             }
         } catch (Exception e) { /* bu cihazda belə pəncərə yoxdur */ }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != REQUEST_FILE || pendingFile == null) return;
+        pendingFile.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+        pendingFile = null;
     }
 
     @Override

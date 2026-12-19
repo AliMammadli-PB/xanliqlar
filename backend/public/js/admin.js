@@ -4,13 +4,17 @@ views.more = () => {
   const p = P(), items = [];
   if (p.debts) items.push(['debts', 'alert', 'Borclar', 'Borclu müştərilər və məbləğlər']);
   if (p.calls) items.push(['calls', 'phone', 'Zəng mərkəzi', 'Passiv müştərilərə zəng']);
+  if (p.orders) items.push(['requests', 'box', 'Saytdan sifarişlər', 'Onlayn formadan gələn sifarişlər']);
+  if (p.calls || p.orders) items.push(['due', 'clock', 'Vaxtı çatanlar', 'Suyu bitmək üzrə olan müştərilər, WhatsApp']);
+  if (p.customers) items.push(['cmap', 'pin', 'Müştərilər xəritədə', 'Kim harada, hansı ərazi boşdur']);
+  if (p.deliver || p.admin) items.push(['dayend', 'wallet', 'Gün sonu', 'Çatdırma, pul, boş bidon — bir ekranda']);
   if (p.calls) items.push(['followups', 'rotate', 'Zəng planı və bidon toplama', 'Günlük plan, qeydlər, toplama siyahısı']);
   if (p.gps) items.push(['gps', 'map', 'Canlı xəritə', 'Maşınların yeri (Wialon)']);
   items.push(['talk', 'video', 'Daxili zəng', 'İşçilərlə səsli və görüntülü zəng']);
   items.push(['cash', 'wallet', 'Kassa', 'Cibdə olan pul, xərclər']);
   if (p.stock) items.push(['stock', 'box', 'Anbar', 'Mal qəbulu, qalıq, boş bidonlar']);
   if (p.reports) items.push(['reports', 'chart', 'Hesabatlar', 'Satış, sürücü və zona üzrə']);
-  if (p.admin) items.push(['staff', 'shield', 'İşçilər', 'Sürücü, satıcı və anbardar hesabları'], ['zones', 'pin', 'Zonalar', 'Rayonlar və ərazilər'], ['products', 'drop', 'Məhsullar', 'Məhsul və qiymətlər'], ['siteContent', 'edit', 'Sayt məzmunu', 'Elan, kampaniya, bidon xəbərdarlığı']);
+  if (p.admin) items.push(['staff', 'shield', 'İşçilər', 'Sürücü, satıcı və anbardar hesabları'], ['zones', 'pin', 'Zonalar', 'Rayonlar və ərazilər'], ['products', 'drop', 'Məhsullar', 'Məhsul və qiymətlər'], ['siteContent', 'edit', 'Sayt məzmunu', 'Elan, kampaniya, bidon xəbərdarlığı'], ['dupes', 'users', 'Təkrar müştərilər', 'Eyni telefonlu kartları birləşdir'], ['audit', 'shield', 'Dəyişikliklər jurnalı', 'Kim nəyi silib, dəyişib']);
   items.push(['sync', 'rotate', 'Sinxronizasiya', SYNC_TEXT[syncState()][0] + (S.outbox.length ? ` · ${S.outbox.length} əməliyyat` : ' · oflayn nüsxə və növbə')]);
   items.push(['settings', 'gear', 'Ayarlar', 'Parametrlər və tətbiq yeniləməsi']);
   page({

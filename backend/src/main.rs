@@ -204,6 +204,7 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
             if !ok { return err(403, "İcazə yoxdur"); }
         }
         c.id = id;
+        let before = if method == "GET" { Value::Null } else { routes::snapshot(app, name, &c.id).await };
         if method != "GET" {
             let raw = read_body(req, 1_000_000).await?;
             if !raw.is_empty() { c.body = serde_json::from_slice(&raw).ok().filter(|v: &Value| v.is_object() || v.is_array()).ok_or(E { status: 400, msg: "JSON səhvdir".into() })?; }
@@ -214,7 +215,7 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
                 Done::Out(v) => v,
             },
             // Sifariş yaratma və çatdırma bir neçə addımdır → öz tranzaksiyasında
-            None if matches!(name, "POST /api/orders" | "POST /api/orders/:id/complete" | "PUT /api/orders/:id" | "DELETE /api/orders/:id") => {
+            None if matches!(name, "POST /api/orders" | "POST /api/orders/:id/complete" | "PUT /api/orders/:id" | "DELETE /api/orders/:id" | "POST /api/customers/:id/merge") => {
                 let mut db = Db::Tx(app.pool.begin().await?);
                 let v = routes::route(app, name, &c, &mut db).await?;
                 db.commit().await?;
@@ -222,7 +223,10 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
             }
             None => routes::route(app, name, &c, &mut Db::Pool(app.pool.clone())).await?,
         };
-        if method != "GET" && !["/api/rtc/", "/api/login", "/api/logout", "/api/panel/session"].iter().any(|p| path.starts_with(p)) { app.announce(&path, &c.u["id"]); }
+        if method != "GET" && !["/api/rtc/", "/api/login", "/api/logout", "/api/panel/session"].iter().any(|p| path.starts_with(p)) {
+            app.announce(&path, &c.u["id"]);
+            routes::audit(app, name, &c, before).await;
+        }
         out
     };
     if let Some(csv) = out.get("csv").and_then(Value::as_str) {
@@ -285,6 +289,7 @@ async fn run() -> Result<(), String> {
         gps: tokio::sync::Mutex::new(gps::Gps::new(wialon, env("WIALON_TOKEN"))),
         rtc: Mutex::default(), logins: Mutex::default(),
     });
+    tokio::spawn(routes::background(app.clone()));
     let port: u16 = env("PORT").parse().unwrap_or(3045);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("port {port}: {e}"))?;
     println!("xanliqlar-app :{port}");

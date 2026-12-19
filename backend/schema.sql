@@ -215,3 +215,37 @@ CREATE TABLE IF NOT EXISTS expense_templates (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS bidon_delta integer;
+
+-- v1.7.0: koordinat (xəritə keçidindən: Waze geohash, Google @lat,lng), daimi sifariş, birləşdirilmiş müştəri, dəyişikliklər jurnalı,
+-- sifarişin şəkli, saytdan gələn sifariş sorğuları
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS lat double precision;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS lng double precision;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS repeat_days integer CHECK (repeat_days BETWEEN 1 AND 90);
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS repeat_qty integer CHECK (repeat_qty BETWEEN 1 AND 50);
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_into bigint;
+CREATE TABLE IF NOT EXISTS audit (
+  id         bigserial PRIMARY KEY,
+  at         timestamptz NOT NULL DEFAULT now(),
+  staff_id   uuid,
+  staff_name text,
+  action     text NOT NULL,
+  detail     jsonb
+);
+CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
+CREATE TABLE IF NOT EXISTS order_photos (
+  order_id bigint PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  data     bytea NOT NULL,
+  staff_id uuid,
+  at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS order_requests (
+  id          bigserial PRIMARY KEY,
+  name        text NOT NULL,
+  phone       text NOT NULL,
+  address     text,
+  qty         integer NOT NULL DEFAULT 1,
+  note        text,
+  status      text NOT NULL DEFAULT 'new' CHECK (status IN ('new','done','rejected')),
+  order_id    bigint,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);

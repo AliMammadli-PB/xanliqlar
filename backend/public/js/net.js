@@ -91,10 +91,10 @@ function localGet(path) {
     const inactive = c => !c.last_order_at || new Date(c.last_order_at) < limit;
     const zoned = snap.customers.filter(c => !scope || scope.includes(c.zone_id));
     const rows = zoned.filter(c => (!s || lower(c.name).includes(s) || lower(c.phone).replace(/\s/g, '').includes(sd) || String(c.id) === s)
-      && (filter !== 'debt' || c.debt > 0) && (filter !== 'paid' || c.debt <= 0) && (filter !== 'inactive' || inactive(c)));
+      && (filter !== 'incomplete' || !c.phone || !c.address || !c.zone_id || !c.address_url) && (filter !== 'debt' || c.debt > 0) && (filter !== 'paid' || c.debt <= 0) && (filter !== 'inactive' || inactive(c)));
     rows.sort(filter === 'debt' ? (a, b) => b.debt - a.debt : (a, b) => a.name.localeCompare(b.name, 'az'));
     const off = +qs.get('offset') || 0;
-    return { rows: rows.slice(off, off + 50), counts: { total: zoned.length, debt: zoned.filter(c => c.debt > 0).length, inactive: zoned.filter(inactive).length } };
+    return { rows: rows.slice(off, off + 50), counts: { total: zoned.length, debt: zoned.filter(c => c.debt > 0).length, inactive: zoned.filter(inactive).length, incomplete: zoned.filter(c => !c.phone || !c.address || !c.zone_id || !c.address_url).length } };
   }
   if (seg[0] === 'customers' && seg[1]) {
     const c = snap.customers.find(x => x.id === +seg[1]);
@@ -207,7 +207,7 @@ function applyLocal(op) {
   } else if ((m = /^customers\/(-?\d+)$/.exec(op.path)) && op.method === 'PUT') {
     const c = cust(m[1]);
     op.label = 'Müştəri dəyişikliyi · ' + b.name;
-    if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, ...(b.addresses ? { addresses: b.addresses } : {}), note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0 });
+    if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, ...(b.addresses ? { addresses: b.addresses } : {}), note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0, ...('repeat_days' in b ? { repeat_days: +b.repeat_days || null, repeat_qty: +b.repeat_qty || null } : {}) });
   } else if ((m = /^orders\/(-?\d+)$/.exec(op.path)) && op.method === 'PUT') { // çatdırmadan əvvəl dəyişən say / ünvan
     const o = snap?.orders.find(x => x.id === +m[1]);
     op.label = `Sifariş dəyişikliyi · ${o?.customer_name || '#' + m[1]}`;
@@ -271,7 +271,7 @@ function useAccount(user) { // hesab dəyişəndə həmin hesabın öz növbəsi
 
 // ── real vaxt ───────────────────────────────────────────────────────────────
 // Server hər dəyişiklikdən sonra uzun sorğu kanalına (rtc/poll) "data" hadisəsi göndərir → açıq siyahı dərhal yenilənir.
-const LIVE = new Set(['dash', 'orders', 'customers', 'customer', 'debts', 'cash', 'reports', 'staff', 'zones', 'products', 'more', 'sync', 'stock', 'followups']);
+const LIVE = new Set(['dash', 'orders', 'customers', 'customer', 'debts', 'cash', 'reports', 'staff', 'zones', 'products', 'more', 'sync', 'stock', 'followups', 'due', 'requests', 'dayend', 'audit']);
 function liveRefresh() {
   if (!S.token || !S.boot || document.hidden || !LIVE.has(currentView().name)) return;
   clearTimeout(liveRefresh.t);

@@ -629,3 +629,7 @@ button.st:active{background:var(--sunken)}
   .sale-a{grid-area:a}.sale-b{grid-area:b}.sale-c{grid-area:c}
 }
 button.chip{font:inherit;font-size:13.5px}
+.dotk{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 4px 0 2px;vertical-align:-1px;background:var(--ok)}
+.dotk.idle{background:#8a8f98}.dotk.debt{background:var(--red)}
+.banner{display:flex;align-items:center;gap:10px;width:100%;margin:8px 0 0;padding:10px 14px;border-radius:var(--r);border:1px solid var(--line);background:var(--raised);font:inherit;color:inherit;text-align:left;cursor:pointer}
+.banner.warn{border-color:var(--amber)}.banner b{flex:1}

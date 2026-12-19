@@ -15,9 +15,10 @@ const orderCard = o => `
 views.orders = async (_, current) => {
   const d = pd(OV.day), mon = addDays(OV.day, -((d.getDay() + 6) % 7)), sun = addDays(mon, 6);
   if (!$('#app .days')) loading('Sifarişlər');
-  const rows = await get(`orders?from=${mon}&to=${sun}${OV.driver ? '&driver=' + OV.driver : ''}${OV.zone ? '&zone=' + OV.zone : ''}`);
+  const [rows, late, reqs] = await Promise.all([get(`orders?from=${mon}&to=${sun}${OV.driver ? '&driver=' + OV.driver : ''}${OV.zone ? '&zone=' + OV.zone : ''}`),
+    get('orders?overdue=1').catch(() => []), P().orders ? get('requests').catch(() => []) : []]);
   if (!current()) return;
-  OV.rows = rows;
+  OV.rows = rows; OV.late = late; OV.reqs = reqs;
   paintOrderWeek(mon, sun);
 };
 
@@ -36,6 +37,9 @@ function paintOrderWeek(mon, sun) {
       <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i), n = live.filter(o => o.plan_date === day).length; return `<button type="button" class="day${day === OV.day ? ' on' : ''}${day === today() ? ' today' : ''}" data-act="day" data-arg="${day}" aria-pressed="${day === OV.day}" aria-label="${overviewDate(day)}, ${n} sifariş"><small>${DOW[pd(day).getDay()]}</small><span class="d num">${pd(day).getDate()}</span><span class="n num">${n || ''}</span></button>`; }).join('')}</div>
       <div class="daysum"><span>Çatdırılan</span><b class="num">${cnt('completed')} / ${dayLive.length}</b><div class="progress"><i style="width:${dayLive.length ? cnt('completed') / dayLive.length * 100 : 0}%"></i></div><span>Yığılan</span><b class="num">${m(dayRows.reduce((s, o) => s + o.paid, 0))}</b></div>
       <div class="daysum" style="margin-top:4px"><span>Su</span><b class="num">${dayLive.reduce((s, o) => s + (o.items || []).reduce((n, i) => n + i.qty, 0), 0)} ədəd</b><i></i><span>Ünvan</span><b class="num">${new Set(dayLive.map(o => o.customer_id)).size}</b></div>
+      ${OV.reqs?.length ? `<button type="button" class="banner" data-act="reqs">${ic('box', 'sm')}<b>Saytdan ${OV.reqs.length} yeni sifariş</b>${next}</button>` : ''}
+      ${OV.late?.length ? `<button type="button" class="banner warn" data-act="late">${ic('alert', 'sm')}<b>${OV.late.length} gecikmiş sifariş — keçmiş günə planlı, çatdırılmayıb</b>${next}</button>` : ''}
+      ${shown.filter(o => orderLL(o)).length > 1 && OV.status === 'pending' ? `<button type="button" class="banner" data-act="route">${ic('map', 'sm')}<b>Marşrut: ${shown.filter(o => orderLL(o)).length} ünvan, ən qısa sıra</b>${next}</button>` : ''}
       ${P().orders ? `<div class="chips order-filters">${pickChip('fdriver', (S.boot.drivers.find(d => String(d.id) === String(OV.driver)) || {}).name, 'Bütün sürücülər', OV.driver)}${pickChip('fzone', zn(OV.zone), 'Bütün zonalar', OV.zone)}</div>` : ''}
       <div class="seg" aria-label="Sifariş statusu">${[['pending', 'Gözləyən'], ['completed', 'Çatdırılıb'], ['cancelled', 'Ləğv']].map(([k, l]) => `<button type="button" class="chip ${OV.status === k ? 'on' : ''}" data-act="status" data-arg="${k}" aria-pressed="${OV.status === k}"><span>${l}</span><span class="ct num">${cnt(k)}</span></button>`).join('')}</div>
       ${shown.length ? `<div class="card list">${shown.map(orderCard).join('')}</div>` : empty(OV.status === 'completed' ? 'check' : 'box', { pending: 'Gözləyən sifariş yoxdur', completed: 'Hələ çatdırılan yoxdur', cancelled: 'Ləğv edilən yoxdur' }[OV.status], `${overviewDate(OV.day)} üçün bu bölmə boşdur.`, OV.status === 'pending' ? `<button class="btn tonal sm" data-act="new">${ic('plus', 'sm')}Yeni sifariş</button>` : '')}`,
@@ -43,6 +47,8 @@ function paintOrderWeek(mon, sun) {
     a: {
       day: v => { OV.day = v; paintOrderWeek(mon, sun); }, week: v => { OV.day = addDays(OV.day, +v); render(); },
       status: v => { OV.status = v; paintOrderWeek(mon, sun); }, new: () => go('newOrder', {}),
+      reqs: () => go('requests'), route: () => go('route'),
+      late: () => { const o = OV.late[0]; OV.day = o.plan_date; OV.status = 'pending'; render(); toast(`${OV.late.length} gecikmiş: ən köhnəsi ${dlabel(o.plan_date)}`); },
       order: id => go('order', OV.rows.find(o => o.id === +id)),
       fdriver: async () => { const v = await choose('Sürücü', [{ id: '', name: 'Bütün sürücülər' }, ...S.boot.drivers], OV.driver); if (v !== undefined) { OV.driver = v; render(); } },
       fzone: async () => { const v = await choose('Zona', [{ id: '', name: 'Bütün zonalar' }, ...zonesActive()], OV.zone); if (v !== undefined) { OV.zone = v; render(); } },
@@ -95,6 +101,8 @@ views.order = o => {
           ${o.returned != null ? `<div class="line"><span class="k">Qaytarılan boş bidon</span><span class="v num">${o.returned}</span></div>` : ''}` : ''}
       </div>
       ${o.note ? `<div class="card"><div class="kv"><span>Qeyd</span><b>${esc(o.note)}</b></div></div>` : ''}
+      ${o.id > 0 && (mine || o.has_photo) ? `<div class="row2" style="margin:10px 0">${o.has_photo ? `<button class="btn ghost sm" data-act="photo">${ic('eye', 'sm')}Şəkli göstər</button>` : ''}
+        ${mine && st !== 'cancelled' ? `<button class="btn ghost sm" data-act="cam">${ic('video', 'sm')}${o.has_photo ? 'Yeni şəkil' : 'Şəkil çək'}</button><button class="btn ghost sm" data-act="gal">${ic('dl', 'sm')}Qalereyadan</button>` : ''}</div>` : ''}
       ${pending && mine ? `
         <h2 class="group">Ödəniş</h2>
         ${field('coin', 'Alınan məbləğ (₼)', inp('paid', X.paid ?? rest, 'type="number" inputmode="decimal" min="0" step="0.01"'))}
@@ -117,6 +125,7 @@ views.order = o => {
     foot: pending && mine ? `<button class="btn primary" data-act="deliver">${ic('check', 'sm')}${o.pickup && !canisters ? 'Bidon götürüldü' : 'Çatdırıldı'}</button>` : '',
     a: {
       call: () => callMenu(o.phone),
+      photo: () => showPhoto(o).catch(e => toast(e.message)), cam: () => orderPhoto(o, 'cam').catch(e => toast(e.message)), gal: () => orderPhoto(o, 'gal').catch(e => toast(e.message)),
       ret: v => { keep(); X.returned = Math.max(0, X.returned + +v); render(); },
       qty: v => { // alınan məbləğə və qaytarılan bidona əl dəyməyibsə, onlar da sayla birlikdə dəyişir
         keep(); if (+X.paid === rest) delete X.paid;
@@ -252,6 +261,7 @@ views.newOrder = N => {
         N.uuid = N.uuid ?? uuid();
         const r = await send('POST', 'orders', { client_uuid: N.uuid, customer_id: cu.id, items, plan_date: N.date, zone_id: N.zone || null, address_n: N.addr || 0, driver_id: N.driver || null, note: N.note,
           ...(typed ? { address: N.address, address_url: url } : {}), ...(paid ? { paid, method: N.method } : {}), ...(N.pickup ? { pickup: true } : {}) }, true);
+        if (N.request && r.id) await send('PUT', 'requests/' + N.request, { status: 'done', order_id: r.id }).catch(() => {});
         if (!r.queued) toast(r.driver_name ? `Yaradıldı — sürücü: ${r.driver_name}` : (r.driver_id ? 'Satış yaradıldı' : 'Yaradıldı — sürücü təyin edilməyib'));
         back();
       }),

@@ -22,7 +22,7 @@ views.customers = async (_, current) => {
   page({
     title: 'Müştərilər',
     body: `<div class="search">${ic('search', 'sm')}<input id="cq" placeholder="Ad və ya telefon axtar…" value="${esc(CV.q)}"></div>
-      <div class="seg" aria-label="Müştəri statusu">${[['', 'Hamısı', CV.counts.total], ['debt', 'Borclu', CV.counts.debt], ['paid', 'Borcsuz', CV.counts.total - CV.counts.debt], ['inactive', 'Passiv', CV.counts.inactive]].map(([k, l, n]) => `<button type="button" class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}" aria-pressed="${CV.filter === k}"><span>${l}</span><span class="ct num">${n ?? ''}</span></button>`).join('')}</div>
+      <div class="seg" aria-label="Müştəri statusu">${[['', 'Hamısı', CV.counts.total], ['debt', 'Borclu', CV.counts.debt], ['paid', 'Borcsuz', CV.counts.total - CV.counts.debt], ['inactive', 'Passiv', CV.counts.inactive], ['incomplete', 'Natamam', CV.counts.incomplete]].map(([k, l, n]) => `<button type="button" class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}" aria-pressed="${CV.filter === k}"><span>${l}</span><span class="ct num">${n ?? ''}</span></button>`).join('')}</div>
       ${myZones().length ? '' : `<div class="chips" style="margin-top:0">${pickChip('czone', zn(CV.zone), 'Bütün zonalar', CV.zone)}</div>`}
       <div class="card list dense" id="clist"></div>`,
     fab: P().customers_edit ? `<button class="topact" data-act="add" aria-label="Yeni müştəri">${ic('plus', 'sm')}<span>Yeni</span></button>` : '',
@@ -63,6 +63,7 @@ views.customer = async (id, current) => {
         ${phones(c.phone).map((p, i) => `<button type="button" data-act="copy" data-arg="${esc(p)}">${ic('phone', 'sm')}<div><small>Telefon${i ? ' ' + (i + 1) : ''}</small><span class="num">${esc(ph(p))}</span></div></button>`).join('')}
         ${[{ address: c.address, address_url: c.address_url }, ...(c.addresses || [])].map((a, i, all) => `<a href="${esc(mapUrl(a))}" target="_blank" rel="noopener">${ic('pin', 'sm')}<div><small>Ünvan${all.length > 1 ? ' ' + (i + 1) : ''}</small>${esc(a.address || 'Ünvan yazılmayıb')}</div></a>`).join('')}
         ${c.note ? `<div>${ic('note', 'sm')}<div><small>Qeyd</small>${esc(c.note)}</div></div>` : ''}
+        ${c.repeat_days ? `<div>${ic('clock', 'sm')}<div><small>Daimi sifariş</small>hər ${c.repeat_days} gündə ${c.repeat_qty || 1} bidon</div></div>` : ''}
       </div>
       <div class="sec"><h2>Sifarişlər</h2></div>
       <div class="card list">${c.orders.map(o => lrow(ic('box', 'sm'), `${oid(o)} · ${itemsText(o)}`, `${dlabel(o.plan_date)} · ${o.driver_name || 'sürücüsüz'}`, `<span class="rt num">${m(o.total_amount)}<small><span class="badge ${ST[o.status][0]}">${ST[o.status][1]}</span></small></span>`)).join('')
@@ -117,6 +118,9 @@ views.custForm = c => {
       <div id="extras">${(c?.addresses || []).map(addrBox).join('')}</div>
       <button type="button" class="btn ghost sm" data-act="addaddr" style="margin-bottom:10px">${ic('plus', 'sm')}Daha bir ünvan</button>
       ${field('drop', 'Bidon sayı', inp('fcan', c?.canister_count ?? 0, 'type="number" inputmode="numeric" min="0"'))}
+      <h2 class="group">Daimi sifariş</h2>
+      <div class="row2">${field('clock', 'Hər neçə gündən bir', inp('frep', c?.repeat_days ?? '', 'type="number" inputmode="numeric" min="1" max="90" placeholder="yoxdur"'))}${field('drop', 'Neçə bidon', inp('frepq', c?.repeat_qty ?? '', 'type="number" inputmode="numeric" min="1" max="50" placeholder="1"'))}</div>
+      <p class="hint" style="margin-top:0">Yazılsa, son sifarişdən bu qədər gün keçəndə sifariş özü yaranır və zonanın sürücüsünə düşür. Boş qoysanız söndürülür.</p>
       ${c ? '' : field('coin', 'Açılış borcu (₼)', inp('fdebt', 0, 'type="number" inputmode="decimal" step="0.01"'))}
       ${field('note', 'Qeyd', inp('fnote', c?.note))}
       ${c ? `<button class="btn danger" style="margin-top:8px" data-act="del">Müştərini sil</button>` : ''}`,
@@ -127,7 +131,7 @@ views.custForm = c => {
       addph: () => { $('#addph').insertAdjacentHTML('beforebegin', phField('')); $('#addph').previousElementSibling.querySelector('input').focus(); },
       save: (_, el) => busy(el, async () => {
         const body = { name: val('fname'), phone: [...document.querySelectorAll('.fph')].map(i => i.value.trim()).filter(Boolean).join(', '), address: val('faddr'),
-          address_url: (/https?:\/\/\S+/.exec(val('furl')) || [val('furl')])[0], /* paylaşılan mətn bütöv yapışdırılıbsa yalnız keçid qalır */ zone_id: val('fzone') || null, canister_count: val('fcan'), note: val('fnote'),
+          address_url: (/https?:\/\/\S+/.exec(val('furl')) || [val('furl')])[0], /* paylaşılan mətn bütöv yapışdırılıbsa yalnız keçid qalır */ zone_id: val('fzone') || null, canister_count: val('fcan'), note: val('fnote'), repeat_days: val('frep') || null, repeat_qty: val('frepq') || null,
           addresses: [...document.querySelectorAll('.xaddr')].map(x => ({ address: x.querySelector('.xa').value.trim(), address_url: (/https?:\/\/\S+/.exec(x.querySelector('.xu').value) || [x.querySelector('.xu').value.trim()])[0] })).filter(a => a.address),
           opening_debt: c ? undefined : val('fdebt') };
         if (!body.name) return toast('Ad boş ola bilməz');

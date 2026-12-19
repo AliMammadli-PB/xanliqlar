@@ -44,7 +44,12 @@ const ph = p => { const d = intl(p); return /^994\d{9}$/.test(d) ? `+994 ${d.sli
 const phs = s => phones(s).map(ph).join(', ');
 // Ünvan → Waze. Waze keçidi olduğu kimi açılır; keçiddə və ya ünvanda koordinat varsa (40.38,49.80 · 40°23'17.4"N 49°48'12.3"E)
 // Waze həmin nöqtəyə yol göstərir; yoxdursa keçidin özü, o da yoxdursa ünvan mətni ilə Waze axtarışı.
+// Waze ul/h<geohash> keçidi — koordinat linkin özündədir
+const geohash = h => { const B = '0123456789bcdefghjkmnpqrstuvwxyz', r = [[-90, 90], [-180, 180]]; let even = 1;
+  for (const ch of h) { const v = B.indexOf(ch); if (v < 0) return null; for (let bit = 4; bit >= 0; bit--) { const x = r[even], mid = (x[0] + x[1]) / 2; x[(v >> bit) & 1 ? 0 : 1] = mid; even ^= 1; } }
+  return [(r[0][0] + r[0][1]) / 2, (r[1][0] + r[1][1]) / 2]; };
 const coords = s => {
+  const w = /waze\.com\/ul\/h([0-9a-z]{5,})/i.exec(String(s || '')); if (w) return geohash(w[1].toLowerCase());
   try { s = decodeURIComponent(String(s || '')); } catch { s = String(s || ''); }
   let m = /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/.exec(s) || /(-?\d{1,2}\.\d{3,})\s*[,\s]\s*(-?\d{1,3}\.\d{3,})/.exec(s);
   if (m) return [+m[1], +m[2]];
@@ -70,7 +75,7 @@ const haptic = (kind = 0) => { try { window.XanApp?.haptic ? XanApp.haptic(kind)
 // Şəkilli ikonlar (yaşıl-krem dəst). Adı olmayan yerdə xətt ikonu qalır.
 const ART = {
   dash: 'overview', orders: 'orders', customers: 'customers', more: 'more', order: 'orders', newOrder: 'orders',
-  customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', followups: 'headset', siteContent: 'overview', debts: 'debt',
+  customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', followups: 'headset', siteContent: 'overview', route: 'route', cmap: 'map', due: 'headset', dayend: 'wallet', audit: 'staff', dupes: 'customers', requests: 'orders', debts: 'debt',
   cash: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
   stock: 'bottle', stockForm: 'bottle', talk: 'video', staff: 'staff', staffForm: 'staff', zones: 'zones', products: 'bottle', productForm: 'bottle', settings: 'settings',
 };

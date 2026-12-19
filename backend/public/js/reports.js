@@ -63,7 +63,10 @@ views.reports = async (_, current) => {
     title: 'Hesabatlar',
     body: `<div class="seg" style="margin-top:4px" aria-label="Dövr">${[['day', 'Gün'], ['week', 'Həftə'], ['month', 'Ay'], ['year', 'İl']].map(([k, l]) => `<button type="button" class="chip ${RV.period === k ? 'on' : ''}" data-act="period" data-arg="${k}" aria-pressed="${RV.period === k}">${l}</button>`).join('')}</div>
       ${hero('Satış', `${num(r.sales)}<small>₼</small>`, { stats: [['Sifariş', r.orders], ['Yığılan', m(r.collected), 'pos'], ['Xərc', m(r.expenses)]] })}
+      <div class="statg" style="margin-top:8px"><div class="st"><div class="l">${ic('coin', 'sm')}Satış − xərc</div><div class="n num ${r.sales - r.expenses < 0 ? 'debt' : ''}">${m(r.sales - r.expenses)}</div></div>
+        <div class="st"><div class="l">${ic('users', 'sm')}Alan müştəri · yeni</div><div class="n num">${r.buyers} · ${r.new_customers}</div></div></div>
       ${r.series.length > 1 ? `<div class="sec"><h2>Günlər üzrə</h2></div>${chart(r.series)}` : ''}
+      <div class="sec"><h2>Satışı yazan üzrə</h2></div><div class="card list">${list(r.byStaff, 'sifariş', 'user')}</div>
       <div class="sec"><h2>Sürücü üzrə</h2></div><div class="card list">${list(r.byDriver, 'sifariş', 'truck')}</div>
       <div class="sec"><h2>Zona üzrə</h2></div><div class="card list">${list(r.byZone, 'sifariş', 'pin')}</div>
       <div class="sec"><h2>Məhsul üzrə</h2></div><div class="card list">${list(r.byProduct, 'ədəd', 'drop')}</div>
