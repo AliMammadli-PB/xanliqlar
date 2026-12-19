@@ -174,7 +174,7 @@ function applyLocal(op) {
     const items = b.items.map(i => { const p = S.boot.products.find(x => x.id === i.product_id); return { product_id: p.id, name: p.name, qty: i.qty, unit_price: +(i.unit_price ?? c.prices?.[p.id] ?? p.price), is_canister: p.is_canister }; });
     const driverId = b.driver_id || (U().role === 'driver' ? U().id : null);
     snap.orders.push({ id: +op.tmp, customer_id: c.id, driver_id: driverId, zone_id: b.zone_id ? +b.zone_id : c.zone_id, plan_date: b.plan_date, status: 'pending',
-      total_amount: round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0)), note: b.note || null, completed_at: null, customer_name: c.name, phone: c.phone,
+      deposit: +b.deposit || 0, deposit_amount: (+b.deposit || 0) * (+S.boot.settings.canister_price || 15), total_amount: round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0) + (+b.deposit || 0) * (+S.boot.settings.canister_price || 15)), note: b.note || null, completed_at: null, customer_name: c.name, phone: c.phone,
       address: b.address || (b.address_n ? c.addresses?.[b.address_n - 1]?.address : c.address), address_url: b.address ? b.address_url : b.address_n ? c.addresses?.[b.address_n - 1]?.address_url : c.address_url, canister_count: c.canister_count, debt: c.debt,
       driver_name: S.boot.drivers.find(d => d.id === driverId)?.name || (driverId === U().id ? U().name : null), items, paid: +b.paid || 0, pickup: !!b.pickup, local: true });
     if (+b.paid) { c.debt = round2(+c.debt - +b.paid); debtTo(c); cash('in', c.name, b.method || 'cash', +b.paid, b.method !== 'transfer'); }
@@ -208,6 +208,8 @@ function applyLocal(op) {
     const c = cust(m[1]);
     op.label = 'Müştəri dəyişikliyi · ' + b.name;
     if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, ...(b.addresses ? { addresses: b.addresses } : {}), note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0, ...('repeat_days' in b ? { repeat_days: +b.repeat_days || null, repeat_qty: +b.repeat_qty || null } : {}) });
+  } else if (op.method === 'POST' && op.path === 'stock') {
+    op.label = `Anbar · ${b.kind === 'in' ? 'mal qəbulu' : b.kind === 'adjust' ? 'sayım' : 'boş bidon'} · ${b.qty}`;
   } else if ((m = /^orders\/(-?\d+)$/.exec(op.path)) && op.method === 'PUT') { // çatdırmadan əvvəl dəyişən say / ünvan
     const o = snap?.orders.find(x => x.id === +m[1]);
     op.label = `Sifariş dəyişikliyi · ${o?.customer_name || '#' + m[1]}`;

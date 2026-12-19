@@ -40,6 +40,8 @@ pub struct App {
     // ponytail: növbələr və giriş sayğacı yaddaşdadır, bir proses üçündür; server yenidən başlayanda davam edən zəngin siqnalı itir.
     pub rtc: Mutex<HashMap<String, Peer>>,
     pub logins: Mutex<HashMap<String, Vec<i64>>>,
+    pub backup_tokens: Mutex<HashMap<String, i64>>,           // ehtiyat nüsxəni yükləmək üçün 5 dəqiqəlik açar
+    pub call_locks: Mutex<HashMap<i64, (String, i64)>>,       // zəng mərkəzi: müştəri → (satıcı, vaxt), 10 dəqiqə
 }
 
 impl App {
@@ -192,6 +194,19 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
     let op = Some(op_id).filter(|h| method != "GET" && !u.is_null() && is_uuid_s(h));
     let mut c = routes::Ctx { u, token, qs, ip, body: json!({}), id: String::new() };
 
+    // Ehtiyat nüsxə: baza (pg_dump) + saytın panel məlumatı, tar.gz. Açarı admin "POST /api/backup" ilə alır (5 dəq).
+    if path == "/api/backup/file" && method == "GET" {
+        let t = c.qs.get("t").cloned().unwrap_or_default();
+        let ok = { let mut m = app.backup_tokens.lock().unwrap(); m.retain(|_, until| *until > now_ms()); t.len() == 64 && m.contains_key(&t) };
+        if !ok { return err(403, "Keçidin vaxtı bitib. Yenidən basın."); }
+        let site = std::env::var("SITE_DATA").ok().filter(|s| !s.is_empty()).unwrap_or("/var/www/xanliqlar/data".into());
+        let out = tokio::task::spawn_blocking(move || std::process::Command::new("sh").arg("-c")
+            .arg(r#"set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; pg_dump -Fc --no-owner "$DATABASE_URL" > "$d/xanliqlar-baza.dump"; if [ -d "$SITE_DATA" ]; then cp -r "$SITE_DATA" "$d/sayt-melumati"; fi; tar -czf - -C "$d" ."#)
+            .env("SITE_DATA", site).output()).await.map_err(|_| E { status: 500, msg: "Server xətası".into() })?.map_err(|_| E { status: 500, msg: "Server xətası".into() })?;
+        if !out.status.success() { eprintln!("backup: {}", String::from_utf8_lossy(&out.stderr)); return err(500, "Ehtiyat nüsxə alınmadı"); }
+        let name = format!("attachment; filename=\"xanliqlar-ehtiyat-{}.tar.gz\"", crate::db::today_baku());
+        return Ok(reply(200, "application/gzip", &[("Content-Disposition", &name), ("Cache-Control", "no-store")], out.stdout));
+    }
     let out = if path == "/api/app/release" && method == "PUT" {
         if c.u.is_null() { return err(401, "Giriş tələb olunur"); }
         if !is_admin(&c.u) { return err(403, "İcazə yoxdur"); }
@@ -215,7 +230,7 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
                 Done::Out(v) => v,
             },
             // Sifariş yaratma və çatdırma bir neçə addımdır → öz tranzaksiyasında
-            None if matches!(name, "POST /api/orders" | "POST /api/orders/:id/complete" | "PUT /api/orders/:id" | "DELETE /api/orders/:id" | "POST /api/customers/:id/merge") => {
+            None if matches!(name, "POST /api/orders" | "POST /api/orders/:id/complete" | "PUT /api/orders/:id" | "DELETE /api/orders/:id" | "POST /api/customers/:id/merge" | "POST /api/customers/:id/deposit-refund") => {
                 let mut db = Db::Tx(app.pool.begin().await?);
                 let v = routes::route(app, name, &c, &mut db).await?;
                 db.commit().await?;
@@ -287,7 +302,7 @@ async fn run() -> Result<(), String> {
         turn_urls: env("TURN_URLS").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(), turn_secret: env("TURN_SECRET"), panel_key: env("PANEL_KEY"),
         site_api: Some(env("SITE_API")).filter(|s| !s.is_empty()).unwrap_or("http://127.0.0.1:3040/api/admin".into()), http: reqwest::Client::new(),
         gps: tokio::sync::Mutex::new(gps::Gps::new(wialon, env("WIALON_TOKEN"))),
-        rtc: Mutex::default(), logins: Mutex::default(),
+        rtc: Mutex::default(), logins: Mutex::default(), backup_tokens: Mutex::default(), call_locks: Mutex::default(),
     });
     tokio::spawn(routes::background(app.clone()));
     let port: u16 = env("PORT").parse().unwrap_or(3045);

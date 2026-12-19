@@ -54,7 +54,7 @@ views.staffForm = s => {
       <h2 class="group">Zonalar</h2>
       <div class="chips wrap" style="margin:0 0 4px">${zonesActive().map(z => `<span class="chip ${s.zones.includes(z.id) ? 'on' : ''}" data-act="szone" data-arg="${z.id}" role="button" aria-pressed="${s.zones.includes(z.id)}">${esc(z.name)}</span>`).join('')}</div>
       <p class="hint" style="margin-top:0">Bir neçə zona seçmək olar. Bu zonaların yeni sifarişləri avtomatik ona təyin olunur; sürücü yalnız ona təyin olunmuş sifarişlərin müştərilərini görür.</p>
-      ${field('map', 'Wialon maşın adı və ya ID', inp('swialon', s.wialon_unit_id, 'placeholder="Canlı xəritə üçün"'))}
+      ${field('map', 'Wialon maşını', inp('swialon', s.wialon_unit_id, 'placeholder="Siyahıdan seçin və ya adını yazın" list="wunits" autocomplete="off"'))}<datalist id="wunits"></datalist>
       ${s.role === 'super' || s.role === 'boss' ? `<p class="hint">${ROLE[s.role]} bütün icazələrə malikdir.</p>` : `<h2 class="group">İcazələr</h2><div class="card" style="padding:2px 14px">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
       <div class="card" style="padding:2px 14px;margin-top:10px"><label class="check"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label></div>
       ${s.id && s.id !== U().id && staffRight(s) ? `<button class="btn danger" style="margin-top:10px" data-act="del">İşçini sil</button>` : ''}`,
@@ -76,6 +76,7 @@ views.staffForm = s => {
       }),
     },
   });
+  if (P().gps) get('gps', true).then(r => { const d = $('#wunits'); if (d) d.innerHTML = (r.units || []).map(u => `<option value="${esc(u.name)}">${esc(u.staff_name ? u.staff_name + ' · ' : '')}${esc(u.name)}</option>`).join(''); }).catch(() => {}); // Wialon maşınları
 };
 
 views.zones = () => {
@@ -134,6 +135,9 @@ views.settings = async (_, current) => {
           <a class="btn primary" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}İndi yenilə</a></div>` : ''}
       ${field('info', 'Cari versiya', `<b class="num">${sh ? esc(sh.name) : 'Veb'}</b>`, `<button type="button" class="tag" data-act="check">${newer ? 'Yeniləmə var' : 'Yoxla'}</button>`)}
       ${!sh && rel.apkUrl ? `<a class="btn ghost" href="${esc(rel.apkUrl)}">${ic('dl', 'sm')}Android tətbiqi · v${esc(rel.version)}</a>` : ''}
+      ${P().admin ? `<h2 class="group">Ehtiyat nüsxə</h2>
+        <div class="card"><p class="hint" style="margin-top:0">Bütün baza (müştərilər, sifarişlər, ödənişlər, kassa, anbar) və saytın panel məlumatı bir faylda. Telefona və ya kompüterə yüklənir, ayda bir dəfə saxlayın. Faylda müştərilərin telefonları var — başqasına verməyin.</p>
+          <button class="btn ghost" data-act="backup">${ic('dl', 'sm')}Ehtiyat nüsxəni yüklə</button></div>` : ''}
       ${P().admin ? `<h2 class="group">Yeni versiya dərc et</h2>
         <div class="card"><p class="hint" style="margin-top:0">Hazırkı: ${rel.version ? `v${esc(rel.version)} (kod ${rel.versionCode})` : 'yoxdur'}</p>
           <input type="file" id="rfile" accept=".apk" style="font-size:.86rem;margin-bottom:12px;max-width:100%">
@@ -144,6 +148,7 @@ views.settings = async (_, current) => {
     a: {
       theme: v => { store('theme', v); applyTheme(); render(); },
       check: () => { render(); toast('Yoxlanıldı'); },
+      backup: (_, el) => busy(el, async () => { const r = await send('POST', 'backup'); Object.assign(document.createElement('a'), { href: r.url, download: '' }).click(); toast('Yüklənir… (fayl hazırlanır, bir neçə saniyə)'); }),
       saveSettings: async () => { await send('PUT', 'settings', Object.fromEntries(['canister_price', 'daily_call_limit', 'inactive_days'].map(k => [k, val('s_' + k)]))); S.boot = await get('bootstrap', true); toast('Saxlanıldı'); },
       publish: (_, el) => busy(el, async () => {
         const f = $('#rfile').files[0];

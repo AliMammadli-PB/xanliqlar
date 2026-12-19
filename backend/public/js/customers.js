@@ -63,6 +63,7 @@ views.customer = async (id, current) => {
         ${phones(c.phone).map((p, i) => `<button type="button" data-act="copy" data-arg="${esc(p)}">${ic('phone', 'sm')}<div><small>Telefon${i ? ' ' + (i + 1) : ''}</small><span class="num">${esc(ph(p))}</span></div></button>`).join('')}
         ${[{ address: c.address, address_url: c.address_url }, ...(c.addresses || [])].map((a, i, all) => `<a href="${esc(mapUrl(a))}" target="_blank" rel="noopener">${ic('pin', 'sm')}<div><small>Ünvan${all.length > 1 ? ' ' + (i + 1) : ''}</small>${esc(a.address || 'Ünvan yazılmayıb')}</div></a>`).join('')}
         ${c.note ? `<div>${ic('note', 'sm')}<div><small>Qeyd</small>${esc(c.note)}</div></div>` : ''}
+        ${+c.deposit_count ? `<div>${ic('drop', 'sm')}<div><small>Girovlu bidon</small>${c.deposit_count} bidon · ${m(c.deposit_count * (+S.boot.settings.canister_price || 15))}${can.payments ? ` <button type="button" class="tag" data-act="refund" style="border:0;font:inherit">girovu qaytar</button>` : ''}</div></div>` : ''}
         ${c.repeat_days ? `<div>${ic('clock', 'sm')}<div><small>Daimi sifariş</small>hər ${c.repeat_days} gündə ${c.repeat_qty || 1} bidon</div></div>` : ''}
       </div>
       <div class="sec"><h2>Sifarişlər</h2></div>
@@ -75,7 +76,8 @@ views.customer = async (id, current) => {
       <button class="btn tonal sm" data-act="fu" style="margin-bottom:10px">${ic('rotate', 'sm')}Zəng statusu və bidon toplama</button>
       <div class="card list">${(c.calls || []).map(k => lrow(ic('phone', 'sm'), k.result || (k.talked ? 'Danışıldı' : 'Danışılmadı'), [tlabel(k.created_at), k.staff_name, k.note].filter(Boolean).join(' · '), '', '', '', k.talked ? 'on' : '')).join('')
         || empty('phone', 'Zəng qeydi yoxdur')}</div>` : ''}`,
-    a: { fu: (_, el) => busy(el, async () => { const r = await get('site/customers?id=' + c.id); r.customers[0] ? await fuMenu(r.customers[0], r.settings) : toast('Müştəri tapılmadı'); }), callnote: () => go('calls', c), order: () => go('newOrder', { customer: c }), pay: () => go('pay', c), edit: () => go('custForm', c), call: () => callMenu(c.phone),
+    a: { refund: async () => { const n = parseInt(await askText('Neçə bidonun girovu qaytarılır?', String(c.deposit_count), 'Bidon sayı', 'inputmode="numeric"'), 10); if (!(n > 0)) return; const r = await send('POST', `customers/${c.id}/deposit-refund`, { count: n }); toast(`${m(r.amount)} kassanızdan qaytarıldı`); render(); },
+      fu: (_, el) => busy(el, async () => { const r = await get('site/customers?id=' + c.id); r.customers[0] ? await fuMenu(r.customers[0], r.settings) : toast('Müştəri tapılmadı'); }), callnote: () => go('calls', c), order: () => go('newOrder', { customer: c }), pay: () => go('pay', c), edit: () => go('custForm', c), call: () => callMenu(c.phone),
       copy: async v => { try { await navigator.clipboard.writeText(v); toast('Nömrə kopyalandı'); } catch { toast(v); } } },
   });
 };

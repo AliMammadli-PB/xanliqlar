@@ -26,7 +26,7 @@ const ROUTES: &[(&str, Perm)] = &[
     ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
     ("GET /api/rtc/poll", Auth), ("POST /api/rtc/signal", Auth), ("GET /api/rtc/ice", Auth), ("GET /api/rtc/peers", Auth), ("GET /api/notifications", Auth),
     ("GET /api/staff", Admin), ("POST /api/staff", Admin), ("PUT /api/staff/:id", Admin), ("DELETE /api/staff/:id", Admin), ("POST /api/zones", Admin), ("PUT /api/zones/:id", Admin),
-    ("GET /api/audit", Admin), ("GET /api/customers-map", Any(&["customers"])), ("GET /api/customers-dupes", Admin), ("POST /api/customers/:id/merge", Admin),
+    ("GET /api/audit", Admin), ("POST /api/backup", Admin), ("POST /api/customers/:id/deposit-refund", Any(&["payments"])), ("GET /api/customers-map", Any(&["customers"])), ("GET /api/customers-dupes", Admin), ("POST /api/customers/:id/merge", Admin),
     ("GET /api/due", Any(&["calls", "orders"])), ("GET /api/dayend", Auth), ("GET /api/orders/:id/photo", OD), ("POST /api/orders/:id/photo", OD),
     ("POST /api/panel/requests", Panel), ("GET /api/requests", Any(&["orders"])), ("PUT /api/requests/:id", Any(&["orders"])),
     ("POST /api/products", Admin), ("PUT /api/products/:id", Admin), ("PUT /api/settings", Admin), ("GET /api/app/version", Open),
@@ -137,6 +137,7 @@ async fn undo_complete(db: &mut Db, o: &Value) -> R<()> {
                     WHERE i.order_id = $1::bigint AND p.is_canister", p![s(&o["id"])]).await?.map(|r| num(&r["n"])).unwrap_or(0.0);
     db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count - COALESCE($4::int, $1::int - COALESCE($2::int, $1::int))), updated_at = now() WHERE id = $3::bigint",
         p![n, s(&o["returned"]), s(&o["customer_id"]), s(&o["bidon_delta"])]).await?;
+    db.exec("UPDATE customers SET deposit_count = GREATEST(0, deposit_count - $1::int) WHERE id = $2::bigint", p![s(&o["deposit"]).unwrap_or("0".into()), s(&o["customer_id"])]).await?;
     db.exec("DELETE FROM payments WHERE order_id = $1::bigint", p![s(&o["id"])]).await?;
     Ok(())
 }
@@ -199,7 +200,7 @@ async fn body_zone(db: &mut Db, b: &Value, address: &str, url: &str) -> R<P> {
 
 const ORDER_SELECT: &str = "
   SELECT o.id, o.customer_id, o.driver_id, o.zone_id, o.plan_date, o.status, o.total_amount, o.note, o.completed_at, o.pickup, o.returned,
-    c.name AS customer_name, c.phone, COALESCE(o.address, c.address) AS address, CASE WHEN o.address IS NULL THEN c.address_url ELSE o.address_url END AS address_url, c.canister_count, b.debt, s.name AS driver_name,
+    o.deposit, o.deposit_amount, c.name AS customer_name, c.phone, COALESCE(o.address, c.address) AS address, CASE WHEN o.address IS NULL THEN c.address_url ELSE o.address_url END AS address_url, c.canister_count, b.debt, s.name AS driver_name,
     (SELECT json_agg(json_build_object('product_id', i.product_id, 'name', p.name, 'qty', i.qty, 'unit_price', i.unit_price, 'is_canister', p.is_canister))
        FROM order_items i JOIN products p ON p.id = i.product_id WHERE i.order_id = o.id) AS items,
     (SELECT COALESCE(sum(amount), 0) FROM payments WHERE order_id = o.id) AS paid,
@@ -570,11 +571,16 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 if let Some(d) = pick { driver = s(&d["id"]); driver_name = d["name"].clone(); }
             }
             let (total, lines) = order_lines(db, items, &Value::Null, s(&cust["id"]), can(u, "prices")).await?;
+            // Bidon girovu: yeni verilən bidonun dəyəri (Ayarlar → "Bidon dəyəri") sifarişin məbləğinə əlavə olunur
+            let deposit = parse_int(at(b, "deposit")).unwrap_or(0);
+            need((0..=50).contains(&deposit) && (deposit == 0 || !pickup), "Girov sayı səhvdir")?;
+            let dep_amount = deposit as f64 * or(num(at(&settings(db).await?, "canister_price")), 15.0);
+            let total = total + dep_amount;
             let o = db.row(
-                "INSERT INTO orders (client_uuid, customer_id, driver_id, zone_id, plan_date, total_amount, note, created_by, pickup, address, address_url)
-                 VALUES ($1::uuid,$2::bigint,$3::uuid,$4::int,$5::date,$6::numeric,$7,$8::uuid,$9::bool,$10,$11) RETURNING id, driver_id",
+                "INSERT INTO orders (client_uuid, customer_id, driver_id, zone_id, plan_date, total_amount, note, created_by, pickup, address, address_url, deposit, deposit_amount)
+                 VALUES ($1::uuid,$2::bigint,$3::uuid,$4::int,$5::date,$6::numeric,$7,$8::uuid,$9::bool,$10,$11,$12::int,$13::numeric) RETURNING id, driver_id",
                 p![s(cu).filter(|_| truthy(cu)), s(&cust["id"]), driver, zone, plan, format!("{total:.2}"), opt_text(at(b, "note")), uid.clone(), pickup,
-                   extra.as_ref().map(|x| text(&x["address"])), extra.as_ref().map(|x| text(&x["address_url"]))]).await?.unwrap_or(Value::Null);
+                   extra.as_ref().map(|x| text(&x["address"])), extra.as_ref().map(|x| text(&x["address_url"])), deposit.to_string(), format!("{dep_amount:.2}")]).await?.unwrap_or(Value::Null);
             for (pid, qty, price) in lines {
                 db.exec("INSERT INTO order_items (order_id, product_id, qty, unit_price) VALUES ($1::bigint,$2::int,$3::int,$4::numeric)", p![s(&o["id"]), pid, qty, price]).await?;
             }
@@ -624,7 +630,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 for (pid, qty, price) in lines {
                     db.exec("INSERT INTO order_items (order_id, product_id, qty, unit_price) VALUES ($1::bigint,$2::int,$3::int,$4::numeric)", p![id.clone(), pid, qty, price]).await?;
                 }
-                db.exec("UPDATE orders SET total_amount = $1::numeric WHERE id = $2::bigint", p![format!("{total:.2}"), id]).await?;
+                db.exec("UPDATE orders SET total_amount = $1::numeric + deposit_amount WHERE id = $2::bigint", p![format!("{total:.2}"), id]).await?;
             }
             json!({})
         }
@@ -653,6 +659,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 // faktiki təsir saxlanır: say 0-da dayananda (qaytarılan yazılandan çox olanda) geri alma artıq bidon yaratmasın
                 db.exec("UPDATE orders SET status = 'completed', completed_at = now(), returned = $2::int,
                            bidon_delta = (SELECT GREATEST(0, canister_count + $3::int - $2::int) - canister_count FROM customers WHERE id = orders.customer_id) WHERE id = $1::bigint", p![s(&o["id"]), returned, n]).await?;
+                db.exec("UPDATE customers SET deposit_count = deposit_count + $1::int WHERE id = $2::bigint", p![s(&o["deposit"]).unwrap_or("0".into()), s(&o["customer_id"])]).await?;
                 db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int - $2::int), last_order_at = now(), updated_at = now() WHERE id = $3::bigint",
                     p![n, returned, s(&o["customer_id"])]).await?;
             }
@@ -800,19 +807,29 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         // Zəng mərkəzi
         "GET /api/calls/next" => {
             let st = settings(db).await?;
-            // ponytail: iki satıcı eyni anda eyni müştərini ala bilər; lazım olsa "kilid" sütunu əlavə edilər.
+            // Başqa satıcıya son 10 dəqiqədə verilən müştəri ötürülür (ikisi eyni adama zəng etməsin)
+            let me = text(&u["id"]);
+            let locked = { let mut m = app.call_locks.lock().unwrap(); m.retain(|_, (_, at)| now_ms() - *at < 600_000);
+                format!("{{{}}}", m.iter().filter(|(_, (who, _))| *who != me).map(|(id, _)| id.to_string()).collect::<Vec<_>>().join(",")) };
             let customer = db.row(&format!(
                 "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.addresses, c.zone_id, c.canister_count, c.last_order_at, b.debt, {PRICES}
                  FROM customers c JOIN customer_balance b ON b.customer_id = c.id
                  WHERE c.active AND COALESCE(c.phone, '') <> ''
                    AND (c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => $1::int))
                    AND NOT EXISTS (SELECT 1 FROM calls k WHERE k.customer_id = c.id AND k.created_at > now() - interval '14 days')
-                 ORDER BY c.last_order_at ASC NULLS LAST, c.id LIMIT 1 OFFSET $2::int"), p![or(num(at(&st, "inactive_days")), 90.0), or(num_s(c.q("skip")), 0.0)]).await?;
+                   AND c.id <> ALL($3::bigint[])
+                 ORDER BY c.last_order_at ASC NULLS LAST, c.id LIMIT 1 OFFSET $2::int"), p![or(num(at(&st, "inactive_days")), 90.0), or(num_s(c.q("skip")), 0.0), locked]).await?;
+            if let Some(id) = customer.as_ref().and_then(|c| c["id"].as_i64()) {
+                let mut m = app.call_locks.lock().unwrap();
+                m.retain(|_, (who, _)| *who != me); // satıcının əvvəlki (keçdiyi) müştərisi azad olur
+                m.insert(id, (me, now_ms()));
+            }
             let n = db.row("SELECT count(*)::int AS n FROM calls WHERE staff_id = $1::uuid AND created_at::date = current_date", p![uid]).await?.map(|r| r["n"].clone());
             json!({ "customer": customer, "today": n, "limit": jn(or(num(at(&st, "daily_call_limit")), 30.0)) })
         }
         "POST /api/calls" => {
             let cust = num(at(b, "customer_id"));
+            app.call_locks.lock().unwrap().remove(&(cust as i64));
             need(db.row("SELECT 1 AS x FROM customers WHERE id = $1::bigint", p![cust]).await?.is_some(), "Müştəri tapılmadı")?;
             db.exec("INSERT INTO calls (customer_id, staff_id, talked, result, note) VALUES ($1::bigint,$2::uuid,$3::bool,$4,$5)",
                 p![cust, uid, truthy(at(b, "talked")), opt_text(at(b, "result")), opt_text(at(b, "note"))]).await?;
@@ -1092,6 +1109,22 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 p![name.clone(), phone.clone(), Some(addr.clone()).filter(|x| !x.is_empty()), qty.to_string(), Some(note.clone()).filter(|x| !x.is_empty())]).await? { return Ok(r); }
             db.row("INSERT INTO order_requests (name, phone, address, qty, note) VALUES ($1, $2, $3, $4::int, $5) RETURNING id",
                 p![name, phone, Some(addr).filter(|x| !x.is_empty()), qty.to_string(), Some(note).filter(|x| !x.is_empty())]).await?.unwrap_or(Value::Null)
+        }
+        "POST /api/backup" => {
+            let t = hex::encode(random_bytes::<32>());
+            app.backup_tokens.lock().unwrap().insert(t.clone(), now_ms() + 300_000);
+            json!({ "url": format!("api/backup/file?t={t}") })
+        }
+        // Girovun qaytarılması: müştəri bidonu qaytarır, pul işçinin kassasından verilir (xərc "Girov qaytarma")
+        "POST /api/customers/:id/deposit-refund" => {
+            let n = parse_int(at(b, "count")).unwrap_or(0);
+            let Some(cu) = db.row("SELECT name, deposit_count FROM customers WHERE id = $1::bigint FOR UPDATE", p![&c.id]).await? else { return err(404, "Müştəri tapılmadı"); };
+            need(n >= 1 && n as f64 <= num(&cu["deposit_count"]), &format!("Müştəridə {} girovlu bidon var", num(&cu["deposit_count"])))?;
+            let amount = n as f64 * or(num(at(&settings(db).await?, "canister_price")), 15.0);
+            db.exec("UPDATE customers SET deposit_count = deposit_count - $1::int, updated_at = now() WHERE id = $2::bigint", p![n.to_string(), &c.id]).await?;
+            db.exec("INSERT INTO expenses (staff_id, category, amount, note) VALUES ($1::uuid, 'Girov qaytarma', $2::numeric, $3)",
+                p![uid, format!("{amount:.2}"), format!("{} · {n} bidon", text(&cu["name"]))]).await?;
+            json!({ "amount": amount })
         }
         "GET /api/requests" => db.rows("SELECT * FROM order_requests WHERE status = 'new' ORDER BY created_at DESC LIMIT 100", p![]).await?.into(),
         "PUT /api/requests/:id" => {

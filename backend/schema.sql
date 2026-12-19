@@ -249,3 +249,8 @@ CREATE TABLE IF NOT EXISTS order_requests (
   order_id    bigint,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
+
+-- v1.7.1: bidon girovu — sifarişdə alınan (deposit ədəd, deposit_amount məbləğ), müştəridə girovlu bidon sayı
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS deposit integer NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS deposit_amount numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS deposit_count integer NOT NULL DEFAULT 0;

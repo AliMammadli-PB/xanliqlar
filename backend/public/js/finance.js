@@ -127,7 +127,7 @@ views.expense = X => {
 };
 
 // ── anbar ───────────────────────────────────────────────────────────────────
-// ponytail: anbar yalnız onlayn işləyir (oflayn növbə yoxdur); anbardar şəbəkəsiz qalarsa növbəyə əlavə edilər
+// Anbar yazıları internetsiz də növbəyə düşür (client_uuid təkrarı önləyir); qalıq siyahısı onlayn olanda təzələnir
 const SV = { days: 0 };
 const STOCK_DAYS = [[0, 'Bu gün'], [6, '7 gün'], [29, '30 gün']];
 views.stock = async (_, current) => {
@@ -182,8 +182,8 @@ views.stockForm = X => {
         if (X.out && n > X.have) return toast(`Anbarda ${X.have} boş bidon var`);
         const qty = adj ? n - cur() : X.out ? -n : n;
         if (!qty) return toast('Qalıq onsuz da belədir');
-        await send('POST', 'stock', { client_uuid: X.uuid, kind: X.kind, qty, note: val('snote'), ...(X.empties ? { empties: true } : X.out ? {} : emp ? { driver_id: val('sdrv') || null } : { product_id: +val('sprod') }) });
-        haptic(1); toast('Yazıldı'); back();
+        const r = await send('POST', 'stock', { client_uuid: X.uuid, kind: X.kind, qty, note: val('snote'), ...(X.empties ? { empties: true } : X.out ? {} : emp ? { driver_id: val('sdrv') || null } : { product_id: +val('sprod') }) }, true);
+        haptic(1); if (!r.queued) toast('Yazıldı'); back();
       }),
     },
   });

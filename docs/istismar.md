@@ -165,6 +165,13 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - **Saytdan sifariş:** xanliqlar.az səbət formasında WhatsApp ilə yanaşı `POST /api/order-request` (bir ünvandan 10 dəqiqədə 5, eyni nömrədən 30 dəqiqədə bir sorğu) → `order_requests` → Sifarişlər siyahısında banner və "Saytdan sifarişlər".
 - **Panel:** admin hesabına idarəetmə parol dəyişmədən açılır (sahibin qərarı, 19.12.2026).
 
+## 1.7.1
+- **Ehtiyat nüsxə telefona:** Ayarlar → "Ehtiyat nüsxəni yüklə" (boss/super admin, panelin admini də). Server 5 dəqiqəlik açar verir (`POST /api/backup`), `GET /api/backup/file?t=` təzə `pg_dump` + saytın `data/` qovluğunu tar.gz kimi qaytarır. Bərpa: `pg_restore --clean -d xanliqlar xanliqlar-baza.dump`. Google Drive istifadə olunmur (sahibin qərarı).
+- **Wialon maşını:** İşçi formasında maşın adları Wialon siyahısından seçilir.
+- **Bidon girovu:** yeni satışda "Bidon girovu" (Ayarlar → "Bidon dəyəri" × say) sifarişin məbləğinə əlavə olunur (`orders.deposit`, `deposit_amount`); çatdırılanda müştərinin `deposit_count`-u artır, geri alınanda azalır. Müştəri kartında "girovu qaytar": pul işçinin kassasından xərc kimi çıxır ("Girov qaytarma").
+- **Zəng mərkəzi:** satıcıya verilən müştəri 10 dəqiqə başqa satıcıya verilmir (yaddaşda; server yenidən başlayanda sıfırlanır).
+- **Anbar internetsiz:** yazılar növbəyə düşür, internet qayıdanda göndərilir.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).
