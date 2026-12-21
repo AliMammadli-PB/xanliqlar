@@ -54,22 +54,42 @@ views.debts = async (_, current) => {
 };
 
 // ── kassa və xərc ───────────────────────────────────────────────────────────
-const KV = { staff: '' };
+const KV = { staff: '', days: '', tab: 'in' };
+// Kassa: yuxarıda düymələr (Ödənişlər · Xərclər · Təhvil · Hamısı) — basanda siyahı dəyişir; dövr seçimi, günlərə bölünmüş tam detal
+// 30 gün — standart dövr və "cash" ünvanı (oflayn keş və növbə onu yeniləyir)
+const KPER = [['0', 'Bu gün'], ['7', '7 gün'], ['', '30 gün'], ['all', 'Hamısı']];
+const KTABS = [['in', 'Ödənişlər'], ['out', 'Xərclər'], ['hand', 'Təhvil'], ['all', 'Hamısı']];
+const cashPath = () => 'cash' + (KV.staff || KV.days ? '?' + new URLSearchParams({ ...(KV.staff && { staff: KV.staff }), ...(KV.days && { days: KV.days }) }) : '');
+const kindOf = x => x.kind === 'in' ? 'in' : x.title === 'təhvil' ? 'hand' : 'out';
+const sumOf = xs => round2(xs.reduce((s, x) => s + (x.kind === 'in' ? +x.amount : -x.amount), 0)); // girən +, çıxan −
+const sgn = v => (v > 0 ? '+' : v < 0 ? '−' : '') + m(Math.abs(v));
+const moveRow = x => x.kind === 'in'
+  ? lrow(ic('coin', 'sm'), x.title, [x.order_id ? `Sifariş #${x.order_id}` : 'Borc ödənişi', x.sub === 'cash' ? 'nağd' : 'köçürmə', tlabel(x.at), x.address, x.note].filter(Boolean).join(' · '), `<span class="rt num pos">+${m(x.amount)}</span>`, x.customer_id ? 'cust' : '', x.customer_id || '', 'on')
+  : lrow(ic('wallet', 'sm'), x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, [tlabel(x.at), x.note].filter(Boolean).join(' · '), `<span class="rt num">−${m(x.amount)}</span>`, P().admin && x.id ? 'edit' : '', x.id || '');
+const byDay = rows => { // gün başlığı, günün yazı sayı və cəmi
+  const days = {}; rows.forEach(x => (days[ymd(new Date(x.at))] ??= []).push(x));
+  return Object.entries(days).map(([d, xs]) => `<div class="sec"><h2>${overviewDate(d)}</h2><span class="num">${xs.length} · ${sgn(sumOf(xs))}</span></div><div class="card list">${xs.map(moveRow).join('')}</div>`).join('');
+};
 views.cash = async (_, current) => {
-  loading('Kassa hesabatı');
-  const r = await get('cash' + (KV.staff ? '?staff=' + KV.staff : ''), true);
+  loading('Kassa');
+  const [r, staff] = await Promise.all([get(cashPath(), true), P().admin ? get('staff').catch(() => S.boot.drivers) : []]);
   if (!current()) return;
+  KV.tab ||= 'in';
+  const of = k => r.moves.filter(x => k === 'all' || kindOf(x) === k), rows = of(KV.tab);
+  const who = (staff.find?.(s => String(s.id) === String(KV.staff)) || {}).name;
   page({
-    title: 'Kassa hesabatı',
-    body: `${P().admin ? `<div class="chips" style="margin-top:2px">${pickChip('kstaff', (S.boot.drivers.find(d => String(d.id) === String(KV.staff)) || {}).name, 'Mənim kassam', KV.staff)}</div>` : ''}
+    title: 'Kassa', sub: KV.staff ? esc(who || '') : '',
+    body: `${P().admin ? `<div class="chips" style="margin-top:2px">${pickChip('kstaff', who, 'Mənim kassam', KV.staff)}</div>` : ''}
       ${hero('Cibdə olan pul', `${num(r.balance)}<small>₼</small>`, { stats: [['Bu gün yığılan', '+' + m(r.collected_today), 'pos'], ['Bu gün xərc', '−' + m(r.spent_today)]] })}
       ${KV.staff ? '' : `<div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="expense">${ic('plus', 'sm')}Xərc əlavə et</button><button class="btn ghost sm" data-act="hand">${ic('wallet', 'sm')}Təhvil ver</button></div>`}
-      <div class="sec"><h2>Hərəkətlər</h2></div>
-      <div class="card list">${r.moves.map(x => x.kind === 'in'
-        ? lrow(ic('coin', 'sm'), `${x.title} — ödəniş`, `${x.sub === 'cash' ? 'Nağd' : 'Köçürmə'} · ${tlabel(x.at)}`, `<span class="rt num pos">+${m(x.amount)}</span>`, '', '', 'on')
-        : lrow(ic('wallet', 'sm'), x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, `${x.sub ? x.sub + ' · ' : ''}${tlabel(x.at)}`, `<span class="rt num">−${m(x.amount)}</span>`, P().admin && x.id ? 'edit' : '', x.id)).join('') || empty('wallet', 'Kassa hərəkəti yoxdur', 'Alınan ödənişlər və xərclər burada sıralanacaq.')}</div>`,
+      <div class="seg ktabs" style="margin-top:14px" role="tablist">${KTABS.map(([k, l]) => `<button type="button" role="tab" class="chip ${KV.tab === k ? 'on' : ''}" data-act="tab" data-arg="${k}" aria-selected="${KV.tab === k}">${l}<small class="num">${sgn(sumOf(of(k)))}</small></button>`).join('')}</div>
+      <div class="chips" style="margin:10px 0 0" aria-label="Dövr">${KPER.map(([k, l]) => `<button type="button" class="chip ${KV.days === k ? 'on' : ''}" data-act="days" data-arg="${k}" aria-pressed="${KV.days === k}">${l}</button>`).join('')}</div>
+      <div class="sec"><h2>${rows.length} yazı</h2><span class="num ${sumOf(rows) > 0 ? 'pos' : ''}">${sgn(sumOf(rows))}</span></div>
+      ${byDay(rows) || `<div class="card">${empty('wallet', 'Bu dövrdə yazı yoxdur')}</div>`}
+      ${r.moves.length >= 3000 ? '<p class="hint">Ən son 3000 yazı göstərilir — daha qısa dövr seçin.</p>' : ''}`,
     a: { edit: id => go('expense', { edit: r.moves.find(x => x.kind === 'out' && String(x.id) === id) }), expense: () => go('expense', {}), hand: () => go('expense', { hand: true, balance: r.balance }),
-      kstaff: async () => { const v = await choose('Kassa', [{ id: '', name: 'Mənim kassam' }, ...S.boot.drivers], KV.staff); if (v !== undefined) { KV.staff = v; render(); } } },
+      cust: id => go('customer', +id), days: v => { KV.days = v; render(); }, tab: v => { KV.tab = v; render(); },
+      kstaff: async () => { const v = await choose('Kassa', [{ id: '', name: 'Mənim kassam' }, ...staff.filter(s => s.active !== false && s.id !== U().id)], KV.staff); if (v !== undefined) { KV.staff = v; render(); } } },
   });
 };
 const EXP_CATS = ['Yanacaq', 'Təmir', 'Yemək', 'Cərimə', 'Daşınma', 'Digər'];

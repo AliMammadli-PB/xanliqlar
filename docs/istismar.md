@@ -172,6 +172,9 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - **Zəng mərkəzi:** satıcıya verilən müştəri 10 dəqiqə başqa satıcıya verilmir (yaddaşda; server yenidən başlayanda sıfırlanır).
 - **Anbar internetsiz:** yazılar növbəyə düşür, internet qayıdanda göndərilir.
 
+## 1.7.2
+- **Kassa düymələri:** yuxarıda Ödənişlər · Xərclər · Təhvil · Hamısı düymələri (hər birində cəm); basanda siyahı dəyişir. Dövr seçimi (bu gün / 7 / 30 gün / hamısı), yazılar günlərə bölünür (müştəri, sifariş #, ünvan, qeyd, vaxt). Admin istənilən işçinin (sürücü, satıcı, sayt admini) kassasını seçir. `GET /api/cash?days=` (yoxdursa 30 gün, `all` — hamısı, ən çox 3000 yazı).
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

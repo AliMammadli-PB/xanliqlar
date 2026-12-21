@@ -701,12 +701,15 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                       - (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE staff_id = $1::uuid) AS balance,
                    (SELECT COALESCE(sum(amount), 0) FROM payments WHERE collected_by = $1::uuid AND paid_at::date = current_date) AS collected_today,
                    (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE staff_id = $1::uuid AND spent_at::date = current_date AND category <> 'təhvil') AS spent_today", p![sid.clone()]).await?;
+            // Kataloq üçün dövrün bütün hərəkətləri: days yoxdursa 30 gün, "all" — hamısı
+            let days = match c.q("days") { "all" => None, "" => Some(30), d => Some(parse_int(&json!(d)).unwrap_or(30).clamp(0, 3650)) };
             let moves = db.rows(
                 "SELECT * FROM (
-                   SELECT 'in' AS kind, NULL::bigint AS id, c.name AS title, p.method AS sub, p.amount, p.paid_at AS at FROM payments p JOIN customers c ON c.id = p.customer_id WHERE p.collected_by = $1::uuid
+                   SELECT 'in' AS kind, p.id, c.name AS title, p.method AS sub, p.amount, p.paid_at AS at, p.customer_id, p.order_id, COALESCE(p.note, '') AS note,
+                          COALESCE(o.address, c.address, '') AS address FROM payments p JOIN customers c ON c.id = p.customer_id LEFT JOIN orders o ON o.id = p.order_id WHERE p.collected_by = $1::uuid
                    UNION ALL
-                   SELECT 'out', e.id, e.category, COALESCE(e.note, ''), e.amount, e.spent_at FROM expenses e WHERE e.staff_id = $1::uuid
-                 ) m ORDER BY at DESC LIMIT 60", p![sid]).await?;
+                   SELECT 'out', e.id, e.category, COALESCE(e.note, ''), e.amount, e.spent_at, NULL, NULL, COALESCE(e.note, ''), '' FROM expenses e WHERE e.staff_id = $1::uuid
+                 ) m WHERE $2::int IS NULL OR at::date >= current_date - $2::int ORDER BY at DESC LIMIT 3000", p![sid, days.map(|d| d.to_string())]).await?;
             merge(sum, vec![("moves", moves.into())])
         }
         "POST /api/expenses" => {
