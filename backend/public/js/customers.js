@@ -2,7 +2,7 @@
 // ── müştərilər ──────────────────────────────────────────────────────────────
 const CV = { q: '', filter: '', zone: '', rows: [], counts: {} };
 const debtCell = d => d > 0 ? `<span class="rt debt num">${m(d)}<small>borc</small></span>` : next;
-const custRow = c => lrow(esc(initials(c.name)), c.name, `${c.local ? 'göndərilməyib · ' : ''}${phs(c.phone) || 'telefon yoxdur'} · ${zn(c.zone_id)}`, debtCell(c.debt), 'cust', c.id);
+const custRow = c => lrow(esc(initials(c.name)), c.name, `${c.local ? 'göndərilməyib · ' : ''}${phs(c.phone) || 'telefon yoxdur'} · ${zn(c.zone_id)} · ${+c.canister_count || 0} bidon`, debtCell(c.debt), 'cust', c.id);
 function fillCustomers() {
   const el = $('#clist');
   if (el) el.innerHTML = (CV.rows.map(custRow).join('') || empty(CV.q ? 'search' : 'users', 'Müştəri tapılmadı', CV.q ? 'Adı və ya telefonu başqa cür yazıb yoxlayın.' : 'Bu süzgəcə uyğun müştəri yoxdur.', P().customers_edit && !CV.q && !CV.filter && !CV.zone ? `<button class="btn tonal sm" data-act="add">${ic('plus', 'sm')}Yeni müştəri</button>` : '')) + (CV.end || !CV.rows.length ? '' : `<div style="padding-block:10px 4px"><button class="btn ghost sm" data-act="more">Daha çox göstər</button></div>`);

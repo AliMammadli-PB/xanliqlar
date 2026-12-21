@@ -13,6 +13,7 @@ const orderCard = o => `
     <div class="addr">${ic('pin')}<span>${esc(o.address || 'Ünvan yoxdur')}${P().orders ? ` · ${esc(o.driver_name || 'sürücü təyin edilməyib')} · ${esc(zn(o.zone_id))}` : ''}</span></div>
   </div>`;
 views.orders = async (_, current) => {
+  if (OV.q) return orderSearch(current);
   const d = pd(OV.day), mon = addDays(OV.day, -((d.getDay() + 6) % 7)), sun = addDays(mon, 6);
   if (!$('#app .days')) loading('Sifarişlər');
   const [rows, late, reqs] = await Promise.all([get(`orders?from=${mon}&to=${sun}${OV.driver ? '&driver=' + OV.driver : ''}${OV.zone ? '&zone=' + OV.zone : ''}`),
@@ -22,6 +23,21 @@ views.orders = async (_, current) => {
   paintOrderWeek(mon, sun);
 };
 
+// Axtarış paneli: yazılan ad, telefon, ünvan və ya nömrə bütün günlər üzrə axtarılır
+const orderSearchBox = () => `<div class="search">${ic('search', 'sm')}<input id="oq" type="search" placeholder="Ad, telefon, ünvan və ya nömrə…" value="${esc(OV.q || '')}" autocomplete="off"></div>`;
+const bindOrderSearch = () => { // yazarkən fokus itməsin
+  const i = $('#oq'); if (!i) return; let t;
+  if (OV.qf) { OV.qf = false; i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+  i.oninput = () => { clearTimeout(t); t = setTimeout(() => { OV.q = i.value.trim(); OV.qf = true; render(); }, 350); };
+};
+async function orderSearch(current) {
+  const rows = await get('orders?q=' + encodeURIComponent(OV.q)).catch(() => []);
+  if (!current()) return;
+  page({ title: 'Sifarişlər', sub: `«${esc(OV.q)}» · ${rows.length}${rows.length >= 100 ? '+' : ''} nəticə`,
+    body: `${orderSearchBox()}${rows.length ? `<div class="card list">${rows.map(orderCard).join('')}</div>` : empty('search', 'Heç nə tapılmadı', 'Ad, telefon, ünvan və ya sifariş nömrəsini yoxlayın.')}`,
+    a: { order: id => go('order', rows.find(o => o.id === +id)) } });
+  bindOrderSearch();
+}
 function paintOrderWeek(mon, sun) {
   const live = OV.rows.filter(o => ostatus(o) !== 'cancelled');
   const dayRows = OV.rows.filter(o => o.plan_date === OV.day);
@@ -31,7 +47,7 @@ function paintOrderWeek(mon, sun) {
   page({
     title: 'Sifarişlər',
     sub: `${esc(U().name)} · bu gün ${live.filter(o => o.plan_date === today()).length} sifariş`,
-    body: `
+    body: `${orderSearchBox()}
       <div class="sec"><h2 class="num">${pd(mon).getMonth() === pd(sun).getMonth() ? pd(mon).getDate() + '–' + dlabel(sun) : dlabel(mon) + ' – ' + dlabel(sun)}</h2>
         <div class="weeknav"><button data-act="week" data-arg="-7" aria-label="Əvvəlki həftə">${ic('back', 'sm')}</button><button data-act="week" data-arg="7" aria-label="Növbəti həftə">${next}</button></div></div>
       <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i), n = live.filter(o => o.plan_date === day).length; return `<button type="button" class="day${day === OV.day ? ' on' : ''}${day === today() ? ' today' : ''}" data-act="day" data-arg="${day}" aria-pressed="${day === OV.day}" aria-label="${overviewDate(day)}, ${n} sifariş"><small>${DOW[pd(day).getDay()]}</small><span class="d num">${pd(day).getDate()}</span><span class="n num">${n || ''}</span></button>`; }).join('')}</div>
@@ -54,6 +70,7 @@ function paintOrderWeek(mon, sun) {
       fzone: async () => { const v = await choose('Zona', [{ id: '', name: 'Bütün zonalar' }, ...zonesActive()], OV.zone); if (v !== undefined) { OV.zone = v; render(); } },
     },
   });
+  bindOrderSearch();
 }
 
 views.noticeOrder = async (id, current) => {
@@ -92,13 +109,15 @@ views.order = o => {
       <div class="card">
         ${lines.map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('')}${+o.deposit ? `<div class="line"><span class="k">Bidon girovu × ${o.deposit}</span><span class="v num">${m(o.deposit_amount)}</span></div>` : ''}${'' || (o.pickup ? '<div class="line"><span class="k">Satışsız tapşırıq</span><span class="v">Boş bidon götürmə</span></div>' : '')}
         ${pending && (canisters || o.pickup) ? `<div class="line"><span class="k">${canisters ? 'Boş bidon qaytarıldı' : 'Götürülən boş bidon'}</span><span class="stepper"><button data-act="ret" data-arg="-1">−</button><b class="num">${X.returned}</b><button data-act="ret" data-arg="1">+</button></span></div>` : ''}
+        ${pending && (canisters || o.pickup) ? `<div class="line"><span class="k">Müştəridə bidon</span><span class="v num">${o.canister_count} → <b>${Math.max(0, +o.canister_count + lines.filter(i => i.is_canister).reduce((s, i) => s + i.qty, 0) - X.returned)}</b></span></div>` : ''}
         ${oldDebt ? `<div class="line"><span class="k">Köhnə borc</span><span class="v debt num">+${m(oldDebt)}</span></div>` : ''}
         ${pending && +o.paid ? `<div class="line"><span class="k">Qabaqcadan ödənilib</span><span class="v num">−${m(o.paid)}</span></div>` : ''}
         <div class="total"><span class="k">${pending ? 'Ödəniləcək' : 'Sifariş məbləği'}</span><span class="v num">${m(pending ? due : o.total_amount)}</span></div>
         ${changed ? `<p class="hint" style="margin:6px 0 0">Say dəyişib: sifariş ${m(o.total_amount)} → <b class="num">${m(total)}</b></p>` : ''}
         ${!pending && st !== 'cancelled' ? `<div class="line" style="margin-top:8px"><span class="k">Ödənilib</span><span class="v num">${m(o.paid)}</span></div>
           ${can.orders && o.paid_by ? `<div class="line"><span class="k">Ödənişi qəbul edən</span><span class="v">${esc(o.paid_by)}</span></div>` : ''}
-          ${o.returned != null ? `<div class="line"><span class="k">Qaytarılan boş bidon</span><span class="v num">${o.returned}</span></div>` : ''}` : ''}
+          ${o.returned != null ? `<div class="line"><span class="k">Qaytarılan boş bidon</span><span class="v num">${o.returned}</span></div>` : ''}
+          ${st === 'completed' ? `<div class="line"><span class="k">Müştəridə indi bidon</span><span class="v num">${o.canister_count}</span></div>` : ''}` : ''}
       </div>
       ${o.note ? `<div class="card"><div class="kv"><span>Qeyd</span><b>${esc(o.note)}</b></div></div>` : ''}
       ${o.id > 0 && (mine || o.has_photo) ? `<div class="row2" style="margin:10px 0">${o.has_photo ? `<button class="btn ghost sm" data-act="photo">${ic('eye', 'sm')}Şəkli göstər</button>` : ''}

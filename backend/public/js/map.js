@@ -3,7 +3,7 @@
 const GV = { map: null, markers: {}, units: [], sel: null };
 const ago = sec => { const mn = Math.max(0, Math.round(sec / 60)); return mn < 60 ? `${mn} dəq` : `${Math.floor(mn / 60)} saat ${mn % 60} dəq`; };
 const glOk = () => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } };
-const mapStyle = () => `vendor/map-${document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'}.json`;
+const mapStyle = () => 'vendor/map-light.json';
 function loadLeaflet() { // xəritə kitabxanası yalnız bu ekran açılanda yüklənir
   if (loadLeaflet.p) return loadLeaflet.p;
   loadLeaflet.p = new Promise((ok, fail) => {
@@ -33,8 +33,6 @@ function mkMap(id, tiles, buttons = [], sheet = false) {
   const el = $('#' + id), map = L.map(id, { scrollWheelZoom: false, zoomControl: false, maxZoom: 19 }).setView([40.4093, 49.8671], 11);
   // əsas xəritə: OpenFreeMap vektor plitələri, Apple Maps-ə bənzər üslub (tools/map-style.py)
   map.vec = window.maplibregl && L.maplibreGL ? L.maplibreGL({ style: mapStyle(), attribution: '© OpenFreeMap · OpenMapTiles · OpenStreetMap' }) : null;
-  const retheme = () => map.vec?.getMaplibreMap()?.setStyle(mapStyle());
-  addEventListener('xan-theme', retheme); map.on('unload', () => removeEventListener('xan-theme', retheme));
   const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
   map.gurtam = tiles ? L.tileLayer(tiles, { maxZoom: 17, minZoom: 4, zoomReverse: true, attribution: 'Gurtam Maps · Wialon' }) : null;
   // alt vərəqli ekranda aşağı künclər örtülür — idarələr yuxarıda qalır

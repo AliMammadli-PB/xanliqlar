@@ -23,20 +23,6 @@
   --ease-drawer:cubic-bezier(.32,.72,0,1);
   --sans:Xan,Roboto,"Noto Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
 }
-[data-theme="dark"]{
-  color-scheme:dark;
-  --bg:#121517; --surface:#1b1f22; --raised:#24292d; --sunken:#0b0d0e;
-  --ink:#f3f1eb; --muted:#aab0b6; --faint:#8d949b;
-  --line:#2a3035; --line-strong:#3d454b;
-  --pri:#3ecf9a; --pri-ink:#7be5bd; --pri-wash:#113528; --pri-line:#1d5a43; --on-pri:#03241a;
-  --ok:#3ecf9a; --ok-wash:#113528;
-  --amber:#f3b95a; --amber-wash:#35270b;
-  --red:#ff8a7e; --red-wash:#3b1816;
-  --tap-tint:#58e8ac52; --tap-solid:#052e2366;
-  --hero:#12382b; --hero-ink:#effaf5; --hero-muted:#a3c7b8; --hero-acc:#5ee6b0; --hero-track:#1f5441;
-  --sh-2:0 1px 2px rgba(0,0,0,.5),0 8px 20px rgba(0,0,0,.5);
-  --sh-3:0 -12px 36px rgba(0,0,0,.6);
-}
 
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
@@ -72,7 +58,6 @@ svg.i.sm{width:18px;height:18px}
 .iconbtn:active{background:var(--sunken)}
 .notice-toggle{position:relative}
 .notice-count{position:absolute;top:4px;right:2px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;font-weight:500;line-height:16px;text-align:center;box-shadow:0 0 0 2px var(--bg)}
-[data-theme="dark"] .notice-count{color:#2a0806}
 .sync{display:flex;align-items:center;gap:5px;height:30px;padding:0 10px;border:0;border-radius:15px;background:var(--amber-wash);color:var(--amber);font-size:12.5px;font-weight:500}
 .sync.s-offline{background:var(--sunken);color:var(--muted)}
 .sync.s-failed{background:var(--red-wash);color:var(--red)}
@@ -405,7 +390,6 @@ button.st:active{background:var(--sunken)}
 .mapframe.fill{position:absolute;top:0;right:0;bottom:0;left:0;height:auto;border-radius:0;border:0}
 .mapframe.full{position:fixed;top:0;right:0;bottom:0;left:0;height:100%!important;z-index:900;border-radius:0;border:0;margin:0}
 .leaflet-container{font-family:inherit;background:var(--sunken)}
-[data-theme="dark"] img.leaflet-tile{filter:brightness(.72) contrast(1.08) saturate(.85)}
 .mapframe .leaflet-bar{border:0;border-radius:12px;overflow:hidden;box-shadow:var(--sh-2)}
 .mapframe .leaflet-bar a{width:42px;height:42px;line-height:42px;display:grid;place-items:center;background:var(--raised);color:var(--ink);border-bottom:1px solid var(--line)}
 .mapframe .leaflet-bar a:last-child{border-bottom:0}
@@ -425,7 +409,6 @@ button.st:active{background:var(--sunken)}
 .unit-pin.sel .dot{box-shadow:0 0 0 3px var(--raised),0 0 0 6px var(--c),0 3px 8px rgba(0,0,0,.35)}
 .unit-pin .plate{position:absolute;top:39px;left:50%;transform:translateX(-50%);padding:2px 7px;border-radius:6px;background:var(--raised);color:var(--ink);font-size:11px;font-weight:500;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3)}
 .smark{width:24px;height:24px;border-radius:50%;background:var(--amber);color:var(--raised);font-size:11.5px;font-weight:500;line-height:20px;text-align:center;border:2px solid var(--raised);box-shadow:0 1px 5px rgba(0,0,0,.3)}
-[data-theme="dark"] .unit-pin .dot{color:#07120d}
 
 /* alt vərəq — canlı xəritədə maşınlar; barmaqla dartılır, üç dayanacağı var */
 .gsheet{position:absolute;left:0;right:0;bottom:0;z-index:500;height:86%;display:flex;flex-direction:column;background:var(--surface);border-radius:var(--r-lg) var(--r-lg) 0 0;box-shadow:var(--sh-3);transform:translateY(var(--y,60%));transition:transform .42s var(--ease-drawer);will-change:transform}

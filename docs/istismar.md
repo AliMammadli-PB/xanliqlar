@@ -175,6 +175,11 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 ## 1.7.2
 - **Kassa düymələri:** yuxarıda Ödənişlər · Xərclər · Təhvil · Hamısı düymələri (hər birində cəm); basanda siyahı dəyişir. Dövr seçimi (bu gün / 7 / 30 gün / hamısı), yazılar günlərə bölünür (müştəri, sifariş #, ünvan, qeyd, vaxt). Admin istənilən işçinin (sürücü, satıcı, sayt admini) kassasını seçir. `GET /api/cash?days=` (yoxdursa 30 gün, `all` — hamısı, ən çox 3000 yazı).
 
+## 1.7.3
+- **Müştəridə bidon:** çatdırmada sürücü götürdüyü boşları yazanda ekranda «Müştəridə bidon: 4 → 6» görünür; çatdırma bağlananda say müştərinin kartına özü yazılır (əvvəlki + verilən dolu − götürülən boş). Müştəri siyahısında hər sətirdə bidon sayı, çatdırılmış sifarişdə «Müştəridə indi bidon».
+- **Satışda axtarış:** Sifarişlər ekranının yuxarısında axtarış — ad, telefon, ünvan, sifariş və ya müştəri nömrəsi, bütün günlər üzrə (ən çox 100, ən yenisi əvvəl). `GET /api/orders?q=`.
+- **Tək palitra:** tünd tema və tema seçimi silindi; tətbiq hər telefonda və sayt panelində eyni açıq fondadır (#f6f4ef). Sayt panelinin admin.css-i də bu palitraya keçdi.
+
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.
 - `backend/test.js` — uçdan-uca API testi (boş test bazasına qarşı: `BASE=… ADMIN_PASS=… node test.js`).

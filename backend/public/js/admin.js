@@ -121,9 +121,7 @@ views.settings = async (_, current) => {
   const newer = rel.versionCode && sh && rel.versionCode > sh.code;
   page({
     title: 'Ayarlar',
-    body: `<h2 class="group">Görünüş</h2>
-      <div class="seg" aria-label="Tema">${[['system', 'Sistem'], ['light', 'Açıq'], ['dark', 'Tünd']].map(([k, l]) => `<button type="button" class="chip ${load('theme', 'system') === k ? 'on' : ''}" data-act="theme" data-arg="${k}" aria-pressed="${load('theme', 'system') === k}">${l}</button>`).join('')}</div>
-      ${P().admin ? `<h2 class="group">Parametrlər</h2>
+    body: `      ${P().admin ? `<h2 class="group">Parametrlər</h2>
       ${field('drop', 'Bidon dəyəri (₼)', inp('s_canister_price', st.canister_price, 'type="number" inputmode="decimal" min="0"'))}
       ${field('phone', 'Günlük zəng limiti', inp('s_daily_call_limit', st.daily_call_limit, 'type="number" inputmode="numeric" min="0"'))}
       ${field('clock', 'Passiv müştəri müddəti (gün)', inp('s_inactive_days', st.inactive_days, 'type="number" inputmode="numeric" min="1"'))}
@@ -146,7 +144,6 @@ views.settings = async (_, current) => {
           <button class="btn ghost" data-act="publish">${ic('dl', 'sm')}Dərc et</button></div>` : ''}
       ${EMBED ? '' : '<button class="btn danger" style="margin-top:14px" data-act="logout">Çıxış</button>'}`,
     a: {
-      theme: v => { store('theme', v); applyTheme(); render(); },
       check: () => { render(); toast('Yoxlanıldı'); },
       backup: (_, el) => busy(el, async () => { const r = await send('POST', 'backup'); Object.assign(document.createElement('a'), { href: r.url, download: '' }).click(); toast('Yüklənir… (fayl hazırlanır, bir neçə saniyə)'); }),
       saveSettings: async () => { await send('PUT', 'settings', Object.fromEntries(['canister_price', 'daily_call_limit', 'inactive_days'].map(k => [k, val('s_' + k)]))); S.boot = await get('bootstrap', true); toast('Saxlanıldı'); },

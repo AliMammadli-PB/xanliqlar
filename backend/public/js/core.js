@@ -82,16 +82,13 @@ const ART = {
 const art = (name, fallback) => name
   ? `<img class="art art-${name}" src="art/r105/${name}.webp" alt="" width="40" height="40" draggable="false">`
   : ic(fallback, 'sm');
-// Tema: sistem / açıq / tünd (Ayarlar-dan dəyişir)
-const THEME = matchMedia('(prefers-color-scheme: dark)');
+// Tək palitra: hər cihazda və sayt panelində eyni açıq fon (tünd tema yoxdur)
 function applyTheme() {
-  const pref = load('theme', 'system'), dark = !EMBED && (pref === 'dark' || (pref === 'system' && THEME.matches));
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  document.querySelector('meta[name="theme-color"]').content = dark ? '#121517' : '#f6f4ef';
-  try { window.XanApp?.theme?.(dark ? 1 : 0); } catch { /* köhnə qabıq */ }
-  dispatchEvent(new Event('xan-theme'));
+  document.documentElement.dataset.theme = 'light';
+  document.querySelector('meta[name="theme-color"]').content = '#f6f4ef';
+  try { window.XanApp?.theme?.(0); } catch { /* köhnə qabıq */ }
 }
-THEME.addEventListener('change', applyTheme); applyTheme();
+applyTheme();
 // Şaquli dartma: barmağı 1:1 izləyir (--y), buraxanda yer və sürətə görə qərar verilir
 function dragY(handle, target, { min = () => 0, max, start = () => 0, end }) {
   handle.addEventListener('pointerdown', e => {
