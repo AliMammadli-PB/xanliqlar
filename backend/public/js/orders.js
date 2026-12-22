@@ -110,7 +110,6 @@ views.order = o => {
           <a class="btn ghost sm" href="${esc(mapUrl(o))}" target="_blank" rel="noopener">${ic('map', 'sm')}Yol göstər</a></div></div>
       <div class="card">
         ${lines.map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('')}${+o.deposit ? `<div class="line"><span class="k">Bidon girovu × ${o.deposit}</span><span class="v num">${m(o.deposit_amount)}</span></div>` : ''}${'' || (o.pickup ? '<div class="line"><span class="k">Satışsız tapşırıq</span><span class="v">Boş bidon götürmə</span></div>' : '')}
-        ${pending && (canisters || o.pickup) ? `<div class="line"><span class="k">${canisters ? 'Boş bidon qaytarıldı' : 'Götürülən boş bidon'}</span><span class="stepper"><button data-act="ret" data-arg="-1">−</button><b class="num">${X.returned}</b><button data-act="ret" data-arg="1">+</button></span></div>` : ''}
         ${pending && (canisters || o.pickup) ? `<div class="line"><span class="k">Müştəridə bidon</span><span class="stepper"><button data-act="tot" data-arg="-1" aria-label="Azalt">−</button><b class="num">${bidons()}</b><button data-act="tot" data-arg="1" aria-label="Artır">+</button></span></div>` : ''}
         ${oldDebt ? `<div class="line"><span class="k">Köhnə borc</span><span class="v debt num">+${m(oldDebt)}</span></div>` : ''}
         ${pending && +o.paid ? `<div class="line"><span class="k">Qabaqcadan ödənilib</span><span class="v num">−${m(o.paid)}</span></div>` : ''}
@@ -118,7 +117,6 @@ views.order = o => {
         ${changed ? `<p class="hint" style="margin:6px 0 0">Say dəyişib: sifariş ${m(o.total_amount)} → <b class="num">${m(total)}</b></p>` : ''}
         ${!pending && st !== 'cancelled' ? `<div class="line" style="margin-top:8px"><span class="k">Ödənilib</span><span class="v num">${m(o.paid)}</span></div>
           ${can.orders && o.paid_by ? `<div class="line"><span class="k">Ödənişi qəbul edən</span><span class="v">${esc(o.paid_by)}</span></div>` : ''}
-          ${o.returned != null ? `<div class="line"><span class="k">Qaytarılan boş bidon</span><span class="v num">${o.returned}</span></div>` : ''}
           ${st === 'completed' ? `<div class="line"><span class="k">Müştəridə indi bidon</span><span class="v num">${o.canister_count}</span></div>` : ''}` : ''}
       </div>
       ${o.note ? `<div class="card"><div class="kv"><span>Qeyd</span><b>${esc(o.note)}</b></div></div>` : ''}
@@ -147,8 +145,8 @@ views.order = o => {
     a: {
       call: () => callMenu(o.phone),
       photo: () => showPhoto(o).catch(e => toast(e.message)), cam: () => orderPhoto(o, 'cam').catch(e => toast(e.message)), gal: () => orderPhoto(o, 'gal').catch(e => toast(e.message)),
-      ret: v => { keep(); X.returned = Math.max(0, X.returned + +v); render(); },
-      tot: v => { keep(); if (bidons() + +v >= 0) X.adj += +v; render(); },
+      // qaytarılan boş bidon ekranda yoxdur (anbar sayır): müştəridəki say dəyişəndə o da arxada uyğun dəyişir
+      tot: v => { keep(); if (bidons() + +v < 0) return; if (v < 0) X.adj > 0 ? X.adj-- : X.returned++; else if (X.returned > 0) X.returned--; else X.adj++; render(); },
       qty: v => { // alınan məbləğə və qaytarılan bidona əl dəyməyibsə, onlar da sayla birlikdə dəyişir
         keep(); if (+X.paid === rest) delete X.paid;
         const [id, d] = v.split(':'), was = X.items[id] || 0; X.items[id] = Math.max(0, was + +d);

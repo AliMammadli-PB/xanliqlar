@@ -33,7 +33,7 @@ window.xanOnline = reconnect; // APK: şəbəkə qayıdanda qabıq çağırır (
 // 1.1.0+ APK-da interfeys paketin içindədir → işçi lazım deyil, köhnəsi silinir.
 if ('serviceWorker' in navigator) {
   if (Secure.native()) { navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {}); window.caches?.keys().then(ks => ks.forEach(k => caches.delete(k))).catch(() => {}); }
-  else navigator.serviceWorker.register('sw.js?v=175').catch(() => {});
+  else navigator.serviceWorker.register('sw.js?v=176').catch(() => {});
 }
 if (window.visualViewport && !CSS.supports('height', '100dvh')) {
   const viewport = window.visualViewport;
