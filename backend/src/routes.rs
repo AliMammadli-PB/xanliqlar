@@ -670,6 +670,8 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
         "POST /api/orders/:id/complete" => {
             let (paid, returned, pay) = (money_or0(at(b, "paid")), parse_int(at(b, "returned")).unwrap_or(0).max(0), at(b, "pay_uuid"));
+            // Müştəridəki bidon sayını sürücü əllə düzəldibsə — o say yazılır, yoxsa: indiki + verilən − qaytarılan
+            let total = parse_int(at(b, "canister_total")).map(|t| t.max(0).to_string());
             need(paid >= 0.0, "Məbləğ səhvdir")?;
             need(!truthy(pay) || is_uuid(pay), "pay_uuid səhvdir")?;
             let pay_id = s(pay).filter(|_| truthy(pay));
@@ -685,10 +687,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                                 WHERE i.order_id = $1::bigint AND p.is_canister", p![s(&o["id"])]).await?.map(|r| num(&r["n"])).unwrap_or(0.0);
                 // faktiki təsir saxlanır: say 0-da dayananda (qaytarılan yazılandan çox olanda) geri alma artıq bidon yaratmasın
                 db.exec("UPDATE orders SET status = 'completed', completed_at = now(), returned = $2::int,
-                           bidon_delta = (SELECT GREATEST(0, canister_count + $3::int - $2::int) - canister_count FROM customers WHERE id = orders.customer_id) WHERE id = $1::bigint", p![s(&o["id"]), returned, n]).await?;
+                           bidon_delta = (SELECT COALESCE($4::int, GREATEST(0, canister_count + $3::int - $2::int)) - canister_count FROM customers WHERE id = orders.customer_id) WHERE id = $1::bigint", p![s(&o["id"]), returned, n, total.clone()]).await?;
                 db.exec("UPDATE customers SET deposit_count = deposit_count + $1::int WHERE id = $2::bigint", p![s(&o["deposit"]).unwrap_or("0".into()), s(&o["customer_id"])]).await?;
-                db.exec("UPDATE customers SET canister_count = GREATEST(0, canister_count + $1::int - $2::int), last_order_at = now(), updated_at = now() WHERE id = $3::bigint",
-                    p![n, returned, s(&o["customer_id"])]).await?;
+                db.exec("UPDATE customers SET canister_count = COALESCE($4::int, GREATEST(0, canister_count + $1::int - $2::int)), last_order_at = now(), updated_at = now() WHERE id = $3::bigint",
+                    p![n, returned, s(&o["customer_id"]), total]).await?;
             }
             if paid > 0.0 {
                 db.exec("INSERT INTO payments (client_uuid, customer_id, order_id, collected_by, amount, method)

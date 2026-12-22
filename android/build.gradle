@@ -14,8 +14,8 @@ android {
         applicationId 'az.xanliqlar.app'
         minSdk 23
         targetSdk 34
-        versionCode 30          // yeni versiya: burada artır, sonra assembleRelease və dərc
-        versionName '1.7.4'
+        versionCode 31          // yeni versiya: burada artır, sonra assembleRelease və dərc
+        versionName '1.7.5'
         buildConfigField 'String', 'HOME', '"https://xanliqlar.az/app/"'
         manifestPlaceholders = [cleartext: 'false']
     }
