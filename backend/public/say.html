@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Səsli mesaj · Xanlıqlar</title>
+<link rel="icon" href="icon.svg">
+<style>
+@font-face{font-family:Xan;src:url("fonts/sans-400.woff2") format("woff2");font-weight:400}
+@font-face{font-family:Xan;src:url("fonts/sans-500.woff2") format("woff2");font-weight:500 900}
+:root{--bg:#f6f4ef;--ink:#1b2024;--muted:#555c63;--line:#e0dcd2;--pri:#047857}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:15px/1.45 Xan,system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;padding:18px}
+h1{font-size:17px;font-weight:600;margin:0 0 4px}
+label{font-size:13px;color:var(--muted)}
+select,textarea{width:100%;font:inherit;color:inherit;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;outline:0}
+select:focus,textarea:focus{border-color:var(--pri)}
+textarea{flex:1;min-height:110px;resize:none}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:12px;background:var(--pri);color:#fff;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+#st{min-height:1.4em;font-size:13px;color:var(--muted)}
+#st.err{color:#b42318}
+</style>
+</head>
+<body>
+<h1>Səsli mesaj</h1>
+<label for="to">Kimə</label>
+<select id="to"></select>
+<label for="tx">Mətn (Enter — göndər, Shift+Enter — yeni sətir)</label>
+<textarea id="tx" maxlength="500" autofocus></textarea>
+<button id="go">Göndər və oxut</button>
+<div id="st" role="status"></div>
+<script>
+// Açar masaüstü qısayolundan "#k=..." ilə gəlir, bu brauzerdə yadda qalır, ünvandan silinir (serverə getmir).
+const m = location.hash.match(/k=([\w-]+)/);
+if (m) { localStorage.sayKey = m[1]; history.replaceState(null, '', location.pathname); }
+const key = localStorage.sayKey || '', $ = id => document.getElementById(id);
+const st = (t, err) => { $('st').textContent = t; $('st').className = err ? 'err' : ''; };
+const api = async (method, path, body) => {
+  const r = await fetch('api/' + path, { method, headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || (r.status === 401 || r.status === 403 ? 'Açar səhvdir — masaüstü qısayolunu yenidən qurun' : 'Server xətası'));
+  return d;
+};
+api('GET', 'say/staff').then(rows => {
+  $('to').innerHTML = rows.map(s => `<option value="${s.id}">${s.name.replace(/[<&]/g, c => c === '<' ? '&lt;' : '&amp;')}</option>`).join('');
+  if (rows.some(s => s.id === localStorage.sayTo)) $('to').value = localStorage.sayTo;
+}).catch(e => st(e.message, true));
+$('to').onchange = () => { localStorage.sayTo = $('to').value; };
+async function send() {
+  const text = $('tx').value.trim();
+  if (!text) return $('tx').focus();
+  $('go').disabled = true; st('Göndərilir…');
+  try {
+    const r = await api('POST', 'say', { to: $('to').value, text });
+    st(r.online ? '✓ Göndərildi — telefonda oxunur' : 'Göndərildi, amma telefon indi onlayn deyil', !r.online);
+    $('tx').value = '';
+  } catch (e) { st(e.message, true); }
+  $('go').disabled = false; $('tx').focus();
+}
+$('go').onclick = send;
+$('tx').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+</script>
+</body>
+</html>

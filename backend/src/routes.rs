@@ -12,7 +12,7 @@ impl Ctx { fn q(&self, k: &str) -> &str { self.qs.get(k).map(String::as_str).unw
 
 /// Open = açıq, Auth = istənilən giriş etmiş, Admin = super, Any = icazələrdən biri kifayətdir.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Perm { Open, Auth, Admin, Panel, Any(&'static [&'static str]) }
+pub enum Perm { Open, Auth, Admin, Panel, Say, Any(&'static [&'static str]) }
 use Perm::*;
 const OD: Perm = Any(&["orders", "deliver"]);
 const ROUTES: &[(&str, Perm)] = &[
@@ -25,7 +25,7 @@ const ROUTES: &[(&str, Perm)] = &[
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
     ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
     ("GET /api/rtc/poll", Auth), ("POST /api/rtc/signal", Auth), ("GET /api/rtc/ice", Auth), ("GET /api/rtc/peers", Auth), ("GET /api/notifications", Auth),
-    ("GET /api/staff", Admin), ("POST /api/say", Admin), ("POST /api/staff", Admin), ("PUT /api/staff/:id", Admin), ("DELETE /api/staff/:id", Admin), ("POST /api/zones", Admin), ("PUT /api/zones/:id", Admin),
+    ("GET /api/staff", Admin), ("POST /api/say", Say), ("GET /api/say/staff", Say), ("POST /api/staff", Admin), ("PUT /api/staff/:id", Admin), ("DELETE /api/staff/:id", Admin), ("POST /api/zones", Admin), ("PUT /api/zones/:id", Admin),
     ("GET /api/audit", Admin), ("POST /api/backup", Admin), ("POST /api/customers/:id/deposit-refund", Any(&["payments"])), ("GET /api/customers-map", Any(&["customers"])), ("GET /api/customers-dupes", Admin), ("POST /api/customers/:id/merge", Admin),
     ("GET /api/due", Any(&["calls", "orders"])), ("GET /api/dayend", Auth), ("GET /api/orders/:id/photo", OD), ("POST /api/orders/:id/photo", OD),
     ("POST /api/panel/requests", Panel), ("GET /api/requests", Any(&["orders"])), ("PUT /api/requests/:id", Any(&["orders"])),
@@ -975,6 +975,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             json!({ "online": online })
         }
         // Səsli mesaj: işçinin telefonu səsi açıb mətni Azərbaycan dilində oxuyur (1.7.4+ APK, arxa fon xidməti)
+        "GET /api/say/staff" => db.rows("SELECT id, name, role FROM staff WHERE active AND NOT deleted ORDER BY name", p![]).await?.into(),
         "POST /api/say" => {
             let (to, msg) = (at(b, "to"), trimmed(at(b, "text")));
             need(is_uuid_strict(to) && !msg.is_empty() && msg.chars().count() <= 500, "Kimə və nə oxunsun? (ən çox 500 simvol)")?;

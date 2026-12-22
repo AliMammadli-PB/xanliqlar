@@ -183,6 +183,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 ## 1.7.4
 - **İş vaxtı:** İşçilər → işçi → «İş vaxtı» (məs. 07:00–18:00, gecəyə keçə bilər). Bunu boss və super admin təyin edir. Bu vaxtdan kənar sifariş bildirişləri telefonda səssiz kanala düşür («İş vaxtından kənar»). Zənglər yenə də səslə çalır. Boş qalsa, bildiriş həmişə səslidir.
 - **Səsli mesaj:** İşçilər ekranında «Kimə» seçilir, mətn yazılır və «Göndər və oxut» basılır (`POST /api/say`, yalnız admin). İşçinin telefonunda (1.7.4+, arxa fon xidməti) alarm səsi sona qədər açılır, mətn oxunur, sonra səs əvvəlki həddinə qayıdır, bildiriş də qalır. Səs telefonun öz mətndən nitq mühərriki ilə yaranır. Google mühərrikində Azərbaycan dili yoxdur, ona görə tətbiq türk səsinə keçir.
+- **Masaüstü pəncərəsi (parolsuz):** `say.html`. Açar `.env`-də `SAY_KEY`-dir və yalnız `GET /api/say/staff` və `POST /api/say` üçün keçərlidir. Başqa bütün yollar bu açarla 403 qaytarır. Masaüstü nişanı `~/.config/xanliqlar/say.sh` faylını işə salır. O, açarı `say-key` faylından (600) oxuyub Chrome-u `--app` rejimində `say.html#k=…` ilə açır. Səhifə açarı localStorage-a yazır və ünvandan silir. Açarı dəyişmək üçün `.env`-də `SAY_KEY` yeni dəyərlə əvəz edilir, `pm2 restart xanliqlar-app` edilir, `say-key` faylı da yenilənir.
 
 ## Yoxlamalar
 - `cargo test` (`backend/` içində) — zona tapma, GPS gün təhlili, tarix və ədəd çevirmələrinin özünü-yoxlaması.

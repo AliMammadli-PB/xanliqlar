@@ -34,6 +34,7 @@ pub struct App {
     pub turn_urls: Vec<String>,
     pub turn_secret: String,
     pub panel_key: String,
+    pub say_key: String,
     pub site_api: String,
     pub http: reqwest::Client,
     pub gps: tokio::sync::Mutex<gps::Gps>,
@@ -186,7 +187,10 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
     let token = auth.strip_prefix("Bearer ").unwrap_or(&auth).to_string();
     // Saytın admin paneli (Node, eyni server) müştəriləri bu açarla oxuyur və yazır; yalnız müştəri və zəng icazəsi var.
     let panel = app.panel_key.len() >= 32 && real_ip.is_empty() && sha(&token) == sha(&app.panel_key);
-    let u = if panel { json!({ "id": "00000000-0000-0000-0000-000000000000", "name": "Sayt paneli", "role": "panel", "permissions": { "customers": true, "customers_edit": true, "calls": true } }) }
+    // Masaüstü səsli mesaj pəncərəsi: bu açar yalnız işçi adlarını görür və səsli mesaj göndərir.
+    let say = app.say_key.len() >= 32 && sha(&token) == sha(&app.say_key);
+    let u = if say { json!({ "id": "00000000-0000-0000-0000-000000000000", "name": "Masaüstü", "role": "say", "permissions": {} }) }
+    else if panel { json!({ "id": "00000000-0000-0000-0000-000000000000", "name": "Sayt paneli", "role": "panel", "permissions": { "customers": true, "customers_edit": true, "calls": true } }) }
     else if token.is_empty() { Value::Null } else {
         Db::Pool(app.pool.clone()).row("SELECT s.* FROM sessions x JOIN staff s ON s.id = x.staff_id WHERE x.token_hash = $1 AND x.expires_at > now() AND s.active", p![sha(&token)]).await?.unwrap_or(Value::Null)
     };
@@ -215,7 +219,8 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
         let Some((name, perm, id)) = routes::find(&method, &path) else { return err(404, "Tapılmadı"); };
         if perm != routes::Perm::Open {
             if c.u.is_null() { return err(401, "Giriş tələb olunur"); }
-            let ok = match perm { routes::Perm::Admin => is_admin(&c.u), routes::Perm::Panel => panel, routes::Perm::Any(ps) => ps.iter().any(|p| can(&c.u, p)), _ => true };
+            if say && perm != routes::Perm::Say { return err(403, "İcazə yoxdur"); }
+            let ok = match perm { routes::Perm::Admin => is_admin(&c.u), routes::Perm::Panel => panel, routes::Perm::Say => is_admin(&c.u) || say, routes::Perm::Any(ps) => ps.iter().any(|p| can(&c.u, p)), _ => true };
             if !ok { return err(403, "İcazə yoxdur"); }
         }
         c.id = id;
@@ -299,7 +304,7 @@ async fn run() -> Result<(), String> {
     let wialon = Some(env("WIALON_API_URL")).filter(|s| !s.is_empty()).unwrap_or("https://hst-api.wialon.com".into());
     let app = Arc::new(App {
         pool, releases: dir.join("releases"), public, asset_v: asset_v.to_string(),
-        turn_urls: env("TURN_URLS").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(), turn_secret: env("TURN_SECRET"), panel_key: env("PANEL_KEY"),
+        turn_urls: env("TURN_URLS").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(), turn_secret: env("TURN_SECRET"), panel_key: env("PANEL_KEY"), say_key: env("SAY_KEY"),
         site_api: Some(env("SITE_API")).filter(|s| !s.is_empty()).unwrap_or("http://127.0.0.1:3040/api/admin".into()), http: reqwest::Client::new(),
         gps: tokio::sync::Mutex::new(gps::Gps::new(wialon, env("WIALON_TOKEN"))),
         rtc: Mutex::default(), logins: Mutex::default(), backup_tokens: Mutex::default(), call_locks: Mutex::default(),
