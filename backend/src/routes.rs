@@ -25,7 +25,7 @@ const ROUTES: &[(&str, Perm)] = &[
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
     ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
     ("GET /api/rtc/poll", Auth), ("POST /api/rtc/signal", Auth), ("GET /api/rtc/ice", Auth), ("GET /api/rtc/peers", Auth), ("GET /api/notifications", Auth),
-    ("GET /api/staff", Admin), ("POST /api/staff", Admin), ("PUT /api/staff/:id", Admin), ("DELETE /api/staff/:id", Admin), ("POST /api/zones", Admin), ("PUT /api/zones/:id", Admin),
+    ("GET /api/staff", Admin), ("POST /api/say", Admin), ("POST /api/staff", Admin), ("PUT /api/staff/:id", Admin), ("DELETE /api/staff/:id", Admin), ("POST /api/zones", Admin), ("PUT /api/zones/:id", Admin),
     ("GET /api/audit", Admin), ("POST /api/backup", Admin), ("POST /api/customers/:id/deposit-refund", Any(&["payments"])), ("GET /api/customers-map", Any(&["customers"])), ("GET /api/customers-dupes", Admin), ("POST /api/customers/:id/merge", Admin),
     ("GET /api/due", Any(&["calls", "orders"])), ("GET /api/dayend", Auth), ("GET /api/orders/:id/photo", OD), ("POST /api/orders/:id/photo", OD),
     ("POST /api/panel/requests", Panel), ("GET /api/requests", Any(&["orders"])), ("PUT /api/requests/:id", Any(&["orders"])),
@@ -62,7 +62,7 @@ fn merge(base: Option<Value>, extra: Vec<(&str, Value)>) -> Value {
 
 fn user_out(u: &Value) -> Value {
     let perms: Map<String, Value> = PERMS.iter().chain(&["admin"]).map(|p| (p.to_string(), json!(can(u, p)))).collect();
-    json!({ "id": u["id"], "name": u["name"], "login": u["login"], "role": u["role"], "zone_id": u["zone_id"], "zone_ids": u["zone_ids"], "perms": perms })
+    json!({ "id": u["id"], "name": u["name"], "login": u["login"], "role": u["role"], "work_hours": u["work_hours"], "zone_id": u["zone_id"], "zone_ids": u["zone_ids"], "perms": perms })
 }
 /// Zona süzgəci (siyahılarda). Nəticə int[] sabitidir: "{1}".
 fn zone_scope(asked: &str) -> P { if asked.is_empty() { None } else { Some(format!("{{{}}}", fmt(num_s(asked)))) } }
@@ -231,7 +231,14 @@ fn customer_fields(b: &Value) -> R<Customer> {
         address_url: first_url(&text(at(b, "address_url"))), note: trimmed(at(b, "note")), canisters: parse_int(at(b, "canister_count")).unwrap_or(0).max(0) })
 }
 
-struct Staff { name: String, login: String, role: String, perms: String, phone: P, zone: P, zones: String, unit: P, active: bool }
+struct Staff { name: String, login: String, role: String, perms: String, phone: P, zone: P, zones: String, unit: P, active: bool, hours: P }
+/// İş vaxtı "07:00-18:00" (boş — həmişə). Bu vaxtdan kənarda telefon bildirişləri səssiz gəlir.
+fn work_hours(v: &Value) -> R<P> {
+    let Some(h) = opt_text(v) else { return Ok(None) };
+    let hm = |x: &str| x.len() == 5 && x.as_bytes()[2] == b':' && x[..2].parse::<u8>().is_ok_and(|a| a < 24) && x[3..].parse::<u8>().is_ok_and(|b| b < 60);
+    need(h.split_once('-').is_some_and(|(a, b)| hm(a) && hm(b) && a != b), "İş vaxtı səhvdir (məs. 07:00-18:00)")?;
+    Ok(Some(h))
+}
 fn staff_fields(b: &Value) -> R<Staff> {
     let perms: Map<String, Value> = at(b, "permissions").as_object().map(|o| o.iter().filter(|(k, _)| PERMS.contains(&k.as_str())).map(|(k, v)| (k.clone(), json!(truthy(v)))).collect()).unwrap_or_default();
     // zone_ids — sürücünün işlədiyi zonalar; zone_id (birincisi) köhnə tətbiqlər üçün saxlanır
@@ -240,7 +247,7 @@ fn staff_fields(b: &Value) -> R<Staff> {
     zones.dedup();
     let f = Staff { name: trimmed(at(b, "name")), login: trimmed(at(b, "login")), role: at(b, "role").as_str().unwrap_or("").to_string(), perms: Value::Object(perms).to_string(),
         phone: Some(norm_phone(&text(at(b, "phone")))).filter(|x| !x.is_empty()), zone: zones.first().map(|z| z.to_string()),
-        zones: format!("{{{}}}", zones.iter().map(|z| z.to_string()).collect::<Vec<_>>().join(",")), unit: opt_text(at(b, "wialon_unit_id")), active: at(b, "active") != &json!(false) };
+        zones: format!("{{{}}}", zones.iter().map(|z| z.to_string()).collect::<Vec<_>>().join(",")), unit: opt_text(at(b, "wialon_unit_id")), active: at(b, "active") != &json!(false), hours: work_hours(at(b, "work_hours"))? };
     need(!f.name.is_empty() && !f.login.is_empty(), "Ad və login boş ola bilməz")?;
     need(["boss", "super", "seller", "driver", "warehouse"].contains(&f.role.as_str()), "Rol səhvdir")?;
     Ok(f)
@@ -280,6 +287,17 @@ impl Drop for Waiting<'_> { // cavab verildi və ya cihaz bağlantını kəsdi (
     fn drop(&mut self) { if let Some(p) = self.app.rtc.lock().unwrap().get_mut(self.id) { if p.gen == self.gen { p.waiting = false; } } }
 }
 /// Uzun sorğu: hadisə gələnədək (ən çox 25 san) gözləyir; eyni zamanda "onlayn" nişanıdır.
+/// Hadisə işçinin bütün açıq kanallarına (pəncərələr və arxa fon xidməti).
+fn rtc_push(app: &App, to: &str, ev: Value) {
+    let mut m = app.rtc.lock().unwrap();
+    m.entry(to.to_string()).or_default().seen = now_ms();
+    for (_, p) in m.iter_mut().filter(|(k, _)| k.split('|').next() == Some(to)) {
+        p.queue.push(ev.clone());
+        p.notify.notify_waiters();
+        if p.queue.len() > 300 { p.queue.drain(..100); }
+    }
+}
+
 async fn rtc_poll(app: &App, c: &Ctx) -> Value {
     let bg = c.q("ch") == "bg";
     let (user, tok) = (c.u["id"].as_str().unwrap_or(""), &crate::sha(&c.token)[..16]);
@@ -942,13 +960,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 let mut ev = vec![("from", u["id"].clone()), ("name", u["name"].clone()), ("type", json!(kind)), ("call", at(b, "call").clone())];
                 if let Some(d) = data { ev.push(("data", d.clone())); }
                 ev.push(("at", json!(now_ms())));
-                let (ev, mut m) = (obj(ev), app.rtc.lock().unwrap());
-                m.entry(to.clone()).or_default().seen = now_ms();
-                for (_, p) in m.iter_mut().filter(|(k, _)| k.split('|').next() == Some(&to)) {
-                    p.queue.push(ev.clone());
-                    p.notify.notify_waiters();
-                    if p.queue.len() > 300 { p.queue.drain(..100); }
-                }
+                rtc_push(app, &to, obj(ev));
             }
             // Zəngə bir cihazda cavab verildi → eyni hesabın o biri cihazları zəng çalmağı dayandırsın
             if ["accept", "decline"].contains(&kind) {
@@ -960,6 +972,16 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                     if seg[0] == me && !own { p.queue.push(ev.clone()); p.notify.notify_waiters(); }
                 }
             }
+            json!({ "online": online })
+        }
+        // Səsli mesaj: işçinin telefonu səsi açıb mətni Azərbaycan dilində oxuyur (1.7.4+ APK, arxa fon xidməti)
+        "POST /api/say" => {
+            let (to, msg) = (at(b, "to"), trimmed(at(b, "text")));
+            need(is_uuid_strict(to) && !msg.is_empty() && msg.chars().count() <= 500, "Kimə və nə oxunsun? (ən çox 500 simvol)")?;
+            let to = text(to);
+            if db.row("SELECT 1 AS x FROM staff WHERE id = $1::uuid AND active", p![&to]).await?.is_none() { return err(404, "İşçi tapılmadı"); }
+            let online = app.rtc_online(&to);
+            rtc_push(app, &to, json!({ "from": u["id"], "name": u["name"], "type": "say", "text": msg, "at": now_ms() }));
             json!({ "online": online })
         }
         // ICE serverləri. TURN_URLS və TURN_SECRET verilibsə (coturn, use-auth-secret) 12 saatlıq müvəqqəti TURN parolu qaytarılır.
@@ -1009,7 +1031,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 "label": if truthy(&m["video"]) { "Buraxılmış görüntülü zəng" } else { "Buraxılmış səsli zəng" }, "detail": m["name"], "at": m["created_at"] })));
             items.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
             // siyahı kəsilmir: cihaz "görülmüş"ləri bu siyahıdan tanıyır, kəsiləndə köhnə sifariş yenidən "yeni" kimi bildirilirdi
-            json!({ "items": items, "release": app.latest_release() })
+            json!({ "items": items, "release": app.latest_release(), "work_hours": u["work_hours"] })
         }
 
         // ── 1.7.0 ──
@@ -1147,16 +1169,16 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
 
         // İdarəetmə (yalnız super admin)
-        "GET /api/staff" => db.rows("SELECT id, name, login, role, permissions, phone, zone_id, zone_ids, wialon_unit_id, active FROM staff WHERE NOT deleted ORDER BY active DESC, role, name", p![]).await?.into(),
+        "GET /api/staff" => db.rows("SELECT id, name, login, role, permissions, phone, zone_id, zone_ids, wialon_unit_id, active, work_hours FROM staff WHERE NOT deleted ORDER BY active DESC, role, name", p![]).await?.into(),
         "POST /api/staff" => {
             let f = staff_fields(b)?;
             need(staff_right(u, &f.role), "Bu rolda hesabı yalnız boss yarada bilər")?;
             let pw = text(at(b, "password"));
             need(pw.chars().count() >= 6, "Parol ən azı 6 simvol olmalıdır")?;
             let (salt, hash) = new_pass(&pw);
-            db.try_rows("INSERT INTO staff (name, login, pass_hash, pass_salt, role, permissions, phone, zone_id, wialon_unit_id, active, zone_ids)
-                         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::int,$9,$10::bool,$11::int[]) RETURNING id",
-                p![f.name, f.login, hash, salt, f.role, f.perms, f.phone, f.zone, f.unit, f.active, f.zones]).await.map_err(|e| crate::db::dup(e, "Bu login artıq var"))?.into_iter().next().unwrap_or(Value::Null)
+            db.try_rows("INSERT INTO staff (name, login, pass_hash, pass_salt, role, permissions, phone, zone_id, wialon_unit_id, active, zone_ids, work_hours)
+                         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::int,$9,$10::bool,$11::int[],$12) RETURNING id",
+                p![f.name, f.login, hash, salt, f.role, f.perms, f.phone, f.zone, f.unit, f.active, f.zones, f.hours]).await.map_err(|e| crate::db::dup(e, "Bu login artıq var"))?.into_iter().next().unwrap_or(Value::Null)
         }
         "PUT /api/staff/:id" => {
             let f = staff_fields(b)?;
@@ -1164,8 +1186,8 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             if u["id"] == c.id.as_str() { need(u["role"] == f.role.as_str() && f.active, "Öz rolunuzu və ya aktivliyinizi dəyişə bilməzsiniz")?; }
             else if !(staff_right(u, cur["role"].as_str().unwrap_or("")) && staff_right(u, &f.role)) { return err(403, "Bu hesabı yalnız boss dəyişə bilər"); }
             let active = f.active;
-            db.try_exec("UPDATE staff SET name=$1, login=CASE WHEN login LIKE 'sayt:%' THEN login ELSE $2 END, role=$3, permissions=$4::jsonb, phone=$5, zone_id=$6::int, wialon_unit_id=$7, active=$8::bool, zone_ids=$10::int[] WHERE id=$9::uuid",
-                p![f.name, f.login, f.role, f.perms, f.phone, f.zone, f.unit, f.active, &c.id, f.zones]).await.map_err(|e| crate::db::dup(e, "Bu login artıq var"))?;
+            db.try_exec("UPDATE staff SET name=$1, login=CASE WHEN login LIKE 'sayt:%' THEN login ELSE $2 END, role=$3, permissions=$4::jsonb, phone=$5, zone_id=$6::int, wialon_unit_id=$7, active=$8::bool, zone_ids=$10::int[], work_hours=$11 WHERE id=$9::uuid",
+                p![f.name, f.login, f.role, f.perms, f.phone, f.zone, f.unit, f.active, &c.id, f.zones, f.hours]).await.map_err(|e| crate::db::dup(e, "Bu login artıq var"))?;
             if truthy(at(b, "password")) {
                 let pw = text(at(b, "password"));
                 need(pw.chars().count() >= 6, "Parol ən azı 6 simvol olmalıdır")?;

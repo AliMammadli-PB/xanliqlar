@@ -9,6 +9,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.IBinder;
@@ -26,7 +29,7 @@ import org.json.JSONObject;
  * Push xidməti (Google FCM) işlədilmir: hər şey öz serverimizlə gedir, ona görə daimi (səssiz) bildiriş lazımdır.
  */
 public class LinkService extends Service implements Runnable {
-    static final String CH_MSG = "xan", CH_CALL = "xan-call", CH_BG = "xan-bg";
+    static final String CH_MSG = "xan", CH_QUIET = "xan-quiet", CH_CALL = "xan-call", CH_BG = "xan-bg";
     private static final int ID_BG = 1, ID_CALL = 2, ID_MSG = 3;
     private volatile boolean stopped;
     private Thread thread;
@@ -47,6 +50,7 @@ public class LinkService extends Service implements Runnable {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         nm.createNotificationChannel(new NotificationChannel(CH_MSG, "Sifariş və bildirişlər", NotificationManager.IMPORTANCE_HIGH));
+        nm.createNotificationChannel(new NotificationChannel(CH_QUIET, "İş vaxtından kənar (səssiz)", NotificationManager.IMPORTANCE_LOW));
         NotificationChannel call = new NotificationChannel(CH_CALL, "Gələn zənglər", NotificationManager.IMPORTANCE_HIGH);
         call.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
@@ -74,11 +78,22 @@ public class LinkService extends Service implements Runnable {
     }
 
     /** Adi bildiriş (yeni sifariş, buraxılmış zəng). Toxunanda tətbiq açılır. */
-    static void message(Context ctx, String title, String text, String tag) {
+    static void message(Context ctx, String title, String text, String tag) { message(ctx, title, text, tag, false); }
+
+    /** İş vaxtı "07:00-18:00": indi ondan kənardırsa true (gecəyə keçən vaxt da olur, məs. 20:00-08:00). */
+    static boolean offHours(String h) {
+        if (h == null || !h.matches("\\d\\d:\\d\\d-\\d\\d:\\d\\d")) return false;
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        int now = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE);
+        int a = Integer.parseInt(h.substring(0, 2)) * 60 + Integer.parseInt(h.substring(3, 5)), b = Integer.parseInt(h.substring(6, 8)) * 60 + Integer.parseInt(h.substring(9, 11));
+        return a < b ? now < a || now >= b : now < a && now >= b;
+    }
+
+    static void message(Context ctx, String title, String text, String tag, boolean quiet) {
         if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
-        Notification.Builder b = builder(ctx, CH_MSG).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title).setContentText(text)
+        Notification.Builder b = builder(ctx, quiet ? CH_QUIET : CH_MSG).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title).setContentText(text)
             .setStyle(new Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open(ctx, 0, false));
-        if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
+        if (Build.VERSION.SDK_INT < 26 && !quiet) b.setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
         ((NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE)).notify(tag == null ? "" : tag, ID_MSG, b.build());
     }
 
@@ -161,6 +176,7 @@ public class LinkService extends Service implements Runnable {
                     String type = e.optString("type");
                     if (BuildConfig.DEBUG) android.util.Log.d("xan-link", "hadisə " + type + " visible=" + MainActivity.visible);
                     if ("data".equals(type)) orders |= e.optString("path").startsWith("orders");
+                    else if ("say".equals(type)) say(e.optString("name", "Admin"), e.optString("text"));
                     else call(type, e);
                 }
                 if (orders && !MainActivity.visible) notices(token);
@@ -199,6 +215,43 @@ public class LinkService extends Service implements Runnable {
             if (fresh == null && seen != null && "order".equals(it.optString("kind")) && !seen.contains("|" + key + "|")) fresh = it;
         }
         prefs.edit().putString("seen", all.toString()).apply();
-        if (fresh != null) message(this, "Yeni sifariş · " + fresh.optString("label"), fresh.optString("detail"), fresh.optString("key"));
+        if (fresh != null) message(this, "Yeni sifariş · " + fresh.optString("label"), fresh.optString("detail"), fresh.optString("key"), offHours(new JSONObject(body).optString("work_hours")));
+    }
+
+    /**
+     * Səsli mesaj: zəng səsi kanalının (alarm) səsi sona qədər açılır, mətn Azərbaycan dilində oxunur, sonra səs əvvəlki
+     * həddinə qayıdır. Telefonda Azərbaycan səsi yoxdursa türk səsi işlədilir (Ayarlar → Mətndən nitqə çıxış).
+     */
+    private void say(final String from, final String text) {
+        if (text.isEmpty()) return;
+        message(this, "Səsli mesaj · " + from, text, "say:" + System.currentTimeMillis());
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                final AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                final int old = am.getStreamVolume(AudioManager.STREAM_ALARM);
+                try { am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0); } catch (Exception e) { /* "Narahat etməyin" rejimi icazə vermədi */ }
+                final TextToSpeech[] t = new TextToSpeech[1];
+                t[0] = new TextToSpeech(LinkService.this, new TextToSpeech.OnInitListener() {
+                    @Override
+                    public void onInit(int status) {
+                        if (status != TextToSpeech.SUCCESS) return;
+                        java.util.Locale az = new java.util.Locale("az", "AZ");
+                        t[0].setLanguage(t[0].isLanguageAvailable(az) >= TextToSpeech.LANG_AVAILABLE ? az : new java.util.Locale("tr", "TR"));
+                        t[0].setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                        t[0].setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                            void done() { try { am.setStreamVolume(AudioManager.STREAM_ALARM, old, 0); } catch (Exception e) { /* eyni */ } t[0].shutdown(); }
+                            @Override public void onStart(String id) {}
+                            @Override public void onDone(String id) { done(); }
+                            @Override public void onError(String id) { done(); }
+                        });
+                        android.util.Log.i("xan-say", "səs: " + t[0].getVoice());
+                        android.os.Bundle p = new android.os.Bundle();
+                        p.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM);
+                        t[0].speak(text, TextToSpeech.QUEUE_FLUSH, p, "say");
+                    }
+                });
+            }
+        });
     }
 }

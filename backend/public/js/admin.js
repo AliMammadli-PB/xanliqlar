@@ -32,15 +32,29 @@ views.staff = async (_, current) => {
   if (!current()) return;
   page({
     title: 'İşçilər',
-    body: `<div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'seller' ? 'user' : s.role === 'warehouse' ? 'box' : 'shield', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${zoneIds(s).length ? ' · ' + zns(s) : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', staffRight(s) || s.id === U().id ? 'edit' : '', s.id)).join('')}</div>
+    body: `<h2 class="group">Səsli mesaj</h2>
+      ${field('users', 'Kimə', `<select id="sayto">${rows.filter(s => s.active && s.id !== U().id).map(s => `<option value="${s.id}">${esc(s.name)} · ${ROLE[s.role]}</option>`).join('')}</select>`)}
+      ${field('chat', 'Telefonda səsli oxunacaq mətn', '<textarea id="saytext" rows="2" maxlength="500"></textarea>')}
+      <button class="btn tonal" data-act="say">${ic('speaker', 'sm')}Göndər və oxut</button>
+      <p class="hint">İşçinin telefonu (1.7.4 və yenisi) səsi sona qədər açıb mətni oxuyur.</p>
+      <h2 class="group">İşçilər</h2>
+      <div class="card list">${rows.map(s => lrow(ic(s.role === 'driver' ? 'truck' : s.role === 'seller' ? 'user' : s.role === 'warehouse' ? 'box' : 'shield', 'sm'), s.name, `${ROLE[s.role]} · ${s.login}${zoneIds(s).length ? ' · ' + zns(s) : ''}${s.work_hours ? ' · ' + s.work_hours : ''}`, s.active ? '' : '<span class="badge cancel">deaktiv</span>', staffRight(s) || s.id === U().id ? 'edit' : '', s.id)).join('')}</div>
       ${U().role === 'boss' ? '' : '<p class="hint">Super admin və boss hesablarını yalnız boss dəyişə və silə bilər.</p>'}`,
     fab: `<button class="topact" data-act="add">${ic('plus', 'sm')}Yeni</button>`,
-    a: { add: () => go('staffForm', { role: 'seller', permissions: {}, active: true }), edit: id => go('staffForm', { ...rows.find(s => s.id === id) }) },
+    a: {
+      say: (_, el) => busy(el, async () => {
+        const text = $('#saytext').value.trim();
+        if (!text) return toast('Mətni yazın');
+        const r = await send('POST', 'say', { to: $('#sayto').value, text });
+        $('#saytext').value = '';
+        toast(r.online ? 'Göndərildi — telefonda oxunur' : 'Göndərildi, amma telefon indi onlayn deyil');
+      }),
+      add: () => go('staffForm', { role: 'seller', permissions: {}, active: true }), edit: id => go('staffForm', { ...rows.find(s => s.id === id) }) },
   });
 };
 views.staffForm = s => {
   s.zone_ids = s.zones ?? zoneIds(s); s.zones = s.zone_ids; // seçilmiş zonalar (bir neçə ola bilər)
-  const keep = () => { if ($('#sname')) Object.assign(s, { name: val('sname'), login: val('slogin'), password: $('#spass').value, phone: val('sphone'), wialon_unit_id: val('swialon') }); document.querySelectorAll('[data-perm]').forEach(c => { s.permissions[c.dataset.perm] = c.checked; }); };
+  const keep = () => { if ($('#sname')) Object.assign(s, { name: val('sname'), login: val('slogin'), password: $('#spass').value, phone: val('sphone'), wialon_unit_id: val('swialon'), work_hours: val('sh1') && val('sh2') ? val('sh1') + '-' + val('sh2') : null }); document.querySelectorAll('[data-perm]').forEach(c => { s.permissions[c.dataset.perm] = c.checked; }); };
   const has = p => p in s.permissions ? s.permissions[p] : (ROLE_DEFAULTS[s.role] || []).includes(p);
   page({
     title: s.id ? 'İşçini redaktə et' : 'Yeni işçi',
@@ -56,6 +70,9 @@ views.staffForm = s => {
       <p class="hint" style="margin-top:0">Bir neçə zona seçmək olar. Bu zonaların yeni sifarişləri avtomatik ona təyin olunur; sürücü yalnız ona təyin olunmuş sifarişlərin müştərilərini görür.</p>
       ${field('map', 'Wialon maşını', inp('swialon', s.wialon_unit_id, 'placeholder="Siyahıdan seçin və ya adını yazın" list="wunits" autocomplete="off"'))}<datalist id="wunits"></datalist>
       ${s.role === 'super' || s.role === 'boss' ? `<p class="hint">${ROLE[s.role]} bütün icazələrə malikdir.</p>` : `<h2 class="group">İcazələr</h2><div class="card" style="padding:2px 14px">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
+      <h2 class="group">İş vaxtı</h2>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${field('clock', 'Başlayır', inp('sh1', (s.work_hours || '').slice(0, 5), 'type="time"'))}${field('clock', 'Bitir', inp('sh2', (s.work_hours || '').slice(6), 'type="time"'))}</div>
+      <p class="hint" style="margin-top:4px">Bu vaxtdan kənarda telefonda bildirişlər səssiz gəlir. Boş qalsa, həmişə səslidir.</p>
       <div class="card" style="padding:2px 14px;margin-top:10px"><label class="check"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label></div>
       ${s.id && s.id !== U().id && staffRight(s) ? `<button class="btn danger" style="margin-top:10px" data-act="del">İşçini sil</button>` : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}${s.id ? 'Yadda saxla' : 'İşçini yarat'}</button>`,
