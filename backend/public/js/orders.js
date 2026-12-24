@@ -38,6 +38,16 @@ async function orderSearch(current) {
     a: { order: id => go('order', rows.find(o => o.id === +id)) } });
   bindOrderSearch();
 }
+const waterQty = rows => rows.reduce((s, o) => s + (o.items || []).reduce((n, i) => n + i.qty, 0), 0);
+const addrCount = rows => new Set(rows.map(o => o.customer_id + '|' + (o.address || ''))).size; // bir müştərinin iki ünvanı — iki ünvan
+// Seçilmiş günün sifarişləri sürücülər üzrə; sətrə toxunanda siyahıda yalnız o sürücü qalır
+function driverTotals(rows) {
+  const by = new Map();
+  rows.forEach(o => { const k = o.driver_id || ''; by.has(k) ? by.get(k).push(o) : by.set(k, [o]); });
+  const list = [...by].sort((a, b) => !a[0] - !b[0] || b[1].length - a[1].length);
+  return !list.length ? '' : `<div class="sec"><h2>Sürücülər üzrə</h2></div>
+      <div class="card drvsum" role="table" aria-label="Sürücülər üzrə sifarişlər"><div class="hd" role="row"><span role="columnheader">Sürücü</span><span role="columnheader">Sifariş</span><span role="columnheader">Ədəd</span><span role="columnheader">Ünvan</span></div>${list.map(([id, os]) => `<div role="row" ${id ? `data-act="drv" data-arg="${esc(id)}"` : ''}${id && id === OV.driver ? ' class="on"' : ''}><span role="cell">${esc(id ? os[0].driver_name || 'Sürücü' : 'Sürücüsüz')}</span><b class="num" role="cell">${os.length}</b><b class="num" role="cell">${waterQty(os)}</b><b class="num" role="cell">${addrCount(os)}</b></div>`).join('')}</div>`;
+}
 function paintOrderWeek(mon, sun) {
   const live = OV.rows.filter(o => ostatus(o) !== 'cancelled');
   const dayRows = OV.rows.filter(o => o.plan_date === OV.day);
@@ -52,7 +62,8 @@ function paintOrderWeek(mon, sun) {
         <div class="weeknav"><button data-act="week" data-arg="-7" aria-label="Əvvəlki həftə">${ic('back', 'sm')}</button><button data-act="week" data-arg="7" aria-label="Növbəti həftə">${next}</button></div></div>
       <div class="days">${[0, 1, 2, 3, 4, 5, 6].map(i => { const day = addDays(mon, i), n = live.filter(o => o.plan_date === day).length; return `<button type="button" class="day${day === OV.day ? ' on' : ''}${day === today() ? ' today' : ''}" data-act="day" data-arg="${day}" aria-pressed="${day === OV.day}" aria-label="${overviewDate(day)}, ${n} sifariş"><small>${DOW[pd(day).getDay()]}</small><span class="d num">${pd(day).getDate()}</span><span class="n num">${n || ''}</span></button>`; }).join('')}</div>
       <div class="daysum"><span>Çatdırılan</span><b class="num">${cnt('completed')} / ${dayLive.length}</b><div class="progress"><i style="width:${dayLive.length ? cnt('completed') / dayLive.length * 100 : 0}%"></i></div><span>Yığılan</span><b class="num">${m(dayRows.reduce((s, o) => s + o.paid, 0))}</b></div>
-      <div class="daysum" style="margin-top:4px"><span>Su</span><b class="num">${dayLive.reduce((s, o) => s + (o.items || []).reduce((n, i) => n + i.qty, 0), 0)} ədəd</b><i></i><span>Ünvan</span><b class="num">${new Set(dayLive.map(o => o.customer_id)).size}</b></div>
+      <div class="daysum" style="margin-top:4px"><span>Su</span><b class="num">${waterQty(dayLive)} ədəd</b><i></i><span>Ünvan</span><b class="num">${addrCount(dayLive)}</b></div>
+      ${P().orders ? driverTotals(dayLive) : ''}
       ${OV.reqs?.length ? `<button type="button" class="banner" data-act="reqs">${ic('box', 'sm')}<b>Saytdan ${OV.reqs.length} yeni sifariş</b>${next}</button>` : ''}
       ${OV.late?.length ? `<button type="button" class="banner warn" data-act="late">${ic('alert', 'sm')}<b>${OV.late.length} gecikmiş sifariş — keçmiş günə planlı, çatdırılmayıb</b>${next}</button>` : ''}
       ${shown.filter(o => orderLL(o)).length > 1 && OV.status === 'pending' ? `<button type="button" class="banner" data-act="route">${ic('map', 'sm')}<b>Marşrut: ${shown.filter(o => orderLL(o)).length} ünvan, ən qısa sıra</b>${next}</button>` : ''}
@@ -66,6 +77,7 @@ function paintOrderWeek(mon, sun) {
       reqs: () => go('requests'), route: () => go('route'),
       late: () => { const o = OV.late[0]; OV.day = o.plan_date; OV.status = 'pending'; render(); toast(`${OV.late.length} gecikmiş: ən köhnəsi ${dlabel(o.plan_date)}`); },
       order: id => go('order', OV.rows.find(o => o.id === +id)),
+      drv: id => { OV.driver = OV.driver === id ? '' : id; render(); },
       fdriver: async () => { const v = await choose('Sürücü', [{ id: '', name: 'Bütün sürücülər' }, ...S.boot.drivers], OV.driver); if (v !== undefined) { OV.driver = v; render(); } },
       fzone: async () => { const v = await choose('Zona', [{ id: '', name: 'Bütün zonalar' }, ...zonesActive()], OV.zone); if (v !== undefined) { OV.zone = v; render(); } },
     },

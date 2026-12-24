@@ -320,6 +320,15 @@ button.st:active{background:var(--sunken)}
 .daysum{display:grid;grid-template-columns:auto auto minmax(18px,1fr) auto minmax(0,auto);align-items:center;gap:6px;margin:12px 0 2px;font-size:12.5px;color:var(--muted)}
 .daysum b{color:var(--ink);white-space:nowrap}
 .daysum .progress{margin:0}
+.drvsum{padding:0;overflow:hidden}
+.drvsum>div{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,54px);align-items:center;gap:4px;min-height:44px;padding:6px 14px;font-size:14.5px}
+.drvsum>div+div{border-top:1px solid var(--line)}
+.drvsum>.hd{min-height:32px;font-size:12.5px;color:var(--muted)}
+.drvsum span:first-child{overflow-wrap:anywhere}
+.drvsum span:not(:first-child),.drvsum b{text-align:right}
+.drvsum>[data-act]{cursor:pointer}
+.drvsum>[data-act]:active{background:var(--sunken)}
+.drvsum>.on{background:var(--pri-wash);color:var(--pri-ink)}
 .daysum b:last-child{white-space:normal;overflow-wrap:anywhere;text-align:right}
 .order{display:block;padding-block:11px;position:relative;transition:background-color .12s}
 .order .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
