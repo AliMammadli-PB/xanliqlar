@@ -18,7 +18,7 @@ const OD: Perm = Any(&["orders", "deliver"]);
 const ROUTES: &[(&str, Perm)] = &[
     ("POST /api/login", Open), ("POST /api/logout", Auth), ("GET /api/bootstrap", Auth),
     ("GET /api/customers", Any(&["customers"])), ("GET /api/customers/:id", Any(&["customers"])), ("POST /api/customers", Any(&["customers_edit"])),
-    ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth), ("GET /api/panel/customers", Panel), ("POST /api/panel/followups", Panel), ("POST /api/panel/session", Panel),
+    ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth), ("GET /api/panel/customers", Panel), ("POST /api/panel/followups", Panel), ("POST /api/panel/session", Panel), ("POST /api/panel/login", Panel), ("GET /api/panel/staff/:id", Panel),
     ("GET /api/orders", OD), ("GET /api/orders/:id", OD), ("POST /api/orders", Any(&["orders"])), ("PUT /api/orders/:id", OD), ("DELETE /api/orders/:id", Any(&["orders"])), ("POST /api/orders/:id/complete", OD),
     ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin), ("POST /api/expense-templates", Auth), ("DELETE /api/expense-templates/:id", Auth),
     ("GET /api/site/customers", Any(&["calls"])), ("POST /api/site/followup/:id", Any(&["calls"])), ("GET /api/site/content", Admin), ("POST /api/site/content", Admin),
@@ -375,6 +375,24 @@ async fn import_followups(db: &mut Db, data: &Value) -> R<(i32, i64, i32)> {
     Ok((added, bidon, missing))
 }
 
+/// Parol yoxlaması (sabit vaxtlı müqayisə).
+async fn pass_ok(st: &Value, pw: String) -> bool {
+    let (salt, hash) = (text(&st["pass_salt"]), text(&st["pass_hash"]).to_lowercase());
+    tokio::task::spawn_blocking(move || {
+        let a = hash_pass(&pw, &salt);
+        a.len() == hash.len() && a.bytes().zip(hash.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+    }).await.unwrap_or(false)
+}
+
+/// Tətbiqdə yaradılmış işçi saytın panelində: boss və super admin → "boss", panelin bütün işlərinə icazəsi olan satıcı → "operator".
+/// Panel bütün müştəriləri göstərir, ona görə sürücü və anbardar girə bilmir. `stamp` parol dəyişəndə dəyişir → paneldəki giriş bağlanır.
+fn panel_user(st: &Value) -> Option<Value> {
+    let role = if crate::is_admin(st) { "boss" }
+        else if st["role"] == "seller" && ["customers", "customers_edit", "orders", "calls"].iter().all(|p| can(st, p)) { "operator" }
+        else { return None; };
+    Some(json!({ "id": st["id"], "name": st["name"], "email": st["login"], "role": role, "stamp": sha(&text(&st["pass_hash"]))[..16] }))
+}
+
 pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value> {
     let (u, b) = (&c.u, &c.body);
     let uid = s(&u["id"]);
@@ -388,16 +406,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 tries.push(now);
             }
             let found = db.row("SELECT * FROM staff WHERE lower(login) = lower($1) AND active", p![trimmed(at(b, "login"))]).await?;
-            let ok = match &found {
-                Some(st) => {
-                    let (pw, salt, hash) = (text(at(b, "password")), text(&st["pass_salt"]), text(&st["pass_hash"]));
-                    tokio::task::spawn_blocking(move || { // sabit vaxtlı müqayisə
-                        let (a, h) = (hash_pass(&pw, &salt), hash.to_lowercase());
-                        a.len() == h.len() && a.bytes().zip(h.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
-                    }).await.unwrap_or(false)
-                }
-                None => false,
-            };
+            let ok = match &found { Some(st) => pass_ok(st, text(at(b, "password"))).await, None => false };
             let Some(st) = found.filter(|_| ok) else { return err(401, "Login və ya parol səhvdir"); };
             let token = hex::encode(random_bytes::<32>());
             db.exec("INSERT INTO sessions (token_hash, staff_id, expires_at) VALUES ($1, $2::uuid, now() + interval '60 days')", p![sha(&token), s(&st["id"])]).await?;
@@ -496,6 +505,25 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         // Sayt panelində giriş etmiş adam üçün tətbiq hesabı: operator satıcı hüququ ilə yaranır (sonra boss "İşçilər"dən dəyişir),
         // panelin admini (manage) super admin olur — telefonda nə varsa paneldə də olsun. Onu məhdudlaşdırmaq üçün boss hesabı söndürür.
         // Parolu yoxdur (birbaşa giriş mümkün deyil); boss söndürsə və ya silsə yenidən açılmır.
+        // Tətbiqdə yaradılmış işçinin panelə girişi. Cəhd sayını sayt məhdudlaşdırır. Səhv login/parol → {}.
+        "POST /api/panel/login" => {
+            let found = db.row("SELECT * FROM staff WHERE lower(login) = lower($1) AND active AND NOT deleted", p![trimmed(at(b, "login"))]).await?;
+            match found {
+                Some(st) if pass_ok(&st, text(at(b, "password"))).await => match panel_user(&st) {
+                    Some(v) => v,
+                    None => return err(409, "Bu hesab panel üçün deyil. xanliqlar.az/app ünvanından daxil olun."),
+                },
+                _ => json!({}),
+            }
+        }
+        // Paneldəki açıq giriş hər sorğuda yoxlanır: söndürülən, silinən və ya icazəsi alınan işçi dərhal çıxır.
+        "GET /api/panel/staff/:id" => db.row("SELECT * FROM staff WHERE id::text = $1 AND active AND NOT deleted", p![&c.id]).await?.and_then(|st| panel_user(&st)).unwrap_or(json!({})),
+        "POST /api/panel/session" if truthy(at(b, "staff")) => { // tətbiqin öz işçisi — ayrıca "sayt:" hesabı yaranmır
+            let Some(st) = db.row("SELECT * FROM staff WHERE id::text = $1 AND active AND NOT deleted", p![trimmed(at(b, "id"))]).await?.filter(|st| panel_user(st).is_some()) else { return err(409, "Bu hesab bağlanıb. Boss ilə əlaqə saxlayın."); };
+            let token = hex::encode(random_bytes::<32>());
+            db.exec("INSERT INTO sessions (token_hash, staff_id, expires_at) VALUES ($1, $2::uuid, now() + interval '12 hours')", p![sha(&token), s(&st["id"])]).await?;
+            json!({ "token": token })
+        }
         "POST /api/panel/session" => {
             let (id, name) = (trimmed(at(b, "id")), trimmed(at(b, "name")));
             need(!id.is_empty() && !name.is_empty(), "İstifadəçi səhvdir")?;

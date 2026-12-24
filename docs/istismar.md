@@ -128,6 +128,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 ## Tətbiqin ekranları sayt panelində (1.5.2)
 - Saytın admin panelində Satışlar, Borclar, Kassa və xərclər, Canlı xəritə, Anbar, Hesabatlar, İcmal, Daxili zəng bölmələri `/app/?embed=1` çərçivəsidir: eyni kod, eyni baza.
 - Ayrıca giriş yoxdur: panel `POST /api/panel/session` ilə 12 saatlıq açar alır. Hər panel istifadəçisi üçün "İşçilər"də `sayt:<id>` loginli satıcı hesabı yaranır (parolsuz, birbaşa giriş mümkün deyil); satış və kassa onun adına yazılır.
+- Tətbiqdə ("İşçilər") yaradılan boss, super admin və satıcı eyni login və parolla panelə də girir (`POST /api/panel/login`). Satış öz adına yazılır, ikinci `sayt:` hesabı yaranmır. Söndürüləndə, silinəndə, rolu və ya parolu dəyişəndə paneldən dərhal çıxır. Sürücü və anbardar panelə girmir, yalnız `/app/`.
 - Hüquqları boss "İşçilər"dən dəyişir; hesab söndürülsə və ya silinsə paneldə satış bölməsi bağlanır. İşçi, məhsul, qiymət və parametrlər yalnız boss/super hesabındadır.
 - Yeni satışda "Yeni müştəri yarat" düyməsi: yaradılan müştəri satışa özü düşür.
 

@@ -243,7 +243,7 @@ async fn serve(app: &Arc<App>, addr: SocketAddr, req: Request) -> R<Resp> {
             }
             None => routes::route(app, name, &c, &mut Db::Pool(app.pool.clone())).await?,
         };
-        if method != "GET" && !["/api/rtc/", "/api/login", "/api/logout", "/api/panel/session"].iter().any(|p| path.starts_with(p)) {
+        if method != "GET" && !["/api/rtc/", "/api/login", "/api/logout", "/api/panel/session", "/api/panel/login"].iter().any(|p| path.starts_with(p)) {
             app.announce(&path, &c.u["id"]);
             routes::audit(app, name, &c, before).await;
         }
