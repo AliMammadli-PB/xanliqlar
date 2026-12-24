@@ -72,7 +72,7 @@ views.staffForm = s => {
       ${s.role === 'super' || s.role === 'boss' ? `<p class="hint">${ROLE[s.role]} bütün icazələrə malikdir.</p>` : `<h2 class="group">İcazələr</h2><div class="card" style="padding:2px 14px">${Object.entries(PERM_LABEL).map(([k, l]) => `<label class="check"><input type="checkbox" data-perm="${k}" ${has(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>`}
       <h2 class="group">İş vaxtı</h2>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${field('clock', 'Başlayır', inp('sh1', (s.work_hours || '').slice(0, 5), 'type="time"'))}${field('clock', 'Bitir', inp('sh2', (s.work_hours || '').slice(6), 'type="time"'))}</div>
-      <p class="hint" style="margin-top:4px">Bu vaxtdan kənarda telefonda bildirişlər səssiz gəlir. Boş qalsa, həmişə səslidir.</p>
+      <p class="hint" style="margin-top:4px">Bu vaxtdan kənarda telefona bildiriş getmir. Boş qalsa, bildiriş həmişə gəlir.</p>
       <div class="card" style="padding:2px 14px;margin-top:10px"><label class="check"><input type="checkbox" id="sactive" ${s.active ? 'checked' : ''}>Hesab aktivdir</label></div>
       ${s.id && s.id !== U().id && staffRight(s) ? `<button class="btn danger" style="margin-top:10px" data-act="del">İşçini sil</button>` : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}${s.id ? 'Yadda saxla' : 'İşçini yarat'}</button>`,

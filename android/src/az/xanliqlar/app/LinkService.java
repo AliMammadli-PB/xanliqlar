@@ -29,7 +29,7 @@ import org.json.JSONObject;
  * Push xidməti (Google FCM) işlədilmir: hər şey öz serverimizlə gedir, ona görə daimi (səssiz) bildiriş lazımdır.
  */
 public class LinkService extends Service implements Runnable {
-    static final String CH_MSG = "xan", CH_QUIET = "xan-quiet", CH_CALL = "xan-call", CH_BG = "xan-bg";
+    static final String CH_MSG = "xan", CH_CALL = "xan-call", CH_BG = "xan-bg";
     private static final int ID_BG = 1, ID_CALL = 2, ID_MSG = 3;
     private volatile boolean stopped;
     private Thread thread;
@@ -50,7 +50,7 @@ public class LinkService extends Service implements Runnable {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         nm.createNotificationChannel(new NotificationChannel(CH_MSG, "Sifariş və bildirişlər", NotificationManager.IMPORTANCE_HIGH));
-        nm.createNotificationChannel(new NotificationChannel(CH_QUIET, "İş vaxtından kənar (səssiz)", NotificationManager.IMPORTANCE_LOW));
+        nm.deleteNotificationChannel("xan-quiet");   // 1.7.4–1.7.6: iş vaxtından kənar səssiz kanal (indi heç bildiriş getmir)
         NotificationChannel call = new NotificationChannel(CH_CALL, "Gələn zənglər", NotificationManager.IMPORTANCE_HIGH);
         call.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
@@ -78,7 +78,6 @@ public class LinkService extends Service implements Runnable {
     }
 
     /** Adi bildiriş (yeni sifariş, buraxılmış zəng). Toxunanda tətbiq açılır. */
-    static void message(Context ctx, String title, String text, String tag) { message(ctx, title, text, tag, false); }
 
     /** İş vaxtı "07:00-18:00": indi ondan kənardırsa true (gecəyə keçən vaxt da olur, məs. 20:00-08:00). */
     static boolean offHours(String h) {
@@ -89,11 +88,11 @@ public class LinkService extends Service implements Runnable {
         return a < b ? now < a || now >= b : now < a && now >= b;
     }
 
-    static void message(Context ctx, String title, String text, String tag, boolean quiet) {
+    static void message(Context ctx, String title, String text, String tag) {
         if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
-        Notification.Builder b = builder(ctx, quiet ? CH_QUIET : CH_MSG).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title).setContentText(text)
+        Notification.Builder b = builder(ctx, CH_MSG).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title).setContentText(text)
             .setStyle(new Notification.BigTextStyle().bigText(text)).setAutoCancel(true).setContentIntent(open(ctx, 0, false));
-        if (Build.VERSION.SDK_INT < 26 && !quiet) b.setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
+        if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL);
         ((NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE)).notify(tag == null ? "" : tag, ID_MSG, b.build());
     }
 
@@ -195,7 +194,7 @@ public class LinkService extends Service implements Runnable {
         } else if (id.equals(ringing) && ("end".equals(type) || "decline".equals(type) || "busy".equals(type))) {
             ringing = "";
             cancelCall(this);
-            if ("end".equals(type) && !MainActivity.visible) message(this, "Buraxılmış zəng", name, "missed:" + id);
+            if ("end".equals(type) && !MainActivity.visible && !offHours(getSharedPreferences("bg", MODE_PRIVATE).getString("hours", ""))) message(this, "Buraxılmış zəng", name, "missed:" + id);
         }
     }
 
@@ -215,7 +214,10 @@ public class LinkService extends Service implements Runnable {
             if (fresh == null && seen != null && "order".equals(it.optString("kind")) && !seen.contains("|" + key + "|")) fresh = it;
         }
         prefs.edit().putString("seen", all.toString()).apply();
-        if (fresh != null) message(this, "Yeni sifariş · " + fresh.optString("label"), fresh.optString("detail"), fresh.optString("key"), offHours(new JSONObject(body).optString("work_hours")));
+        // İş vaxtı (admin təyin edir) yadda saxlanır: ondan kənarda sifariş və buraxılmış zəng bildirişi göstərilmir
+        String hours = new JSONObject(body).optString("work_hours");
+        prefs.edit().putString("hours", hours).apply();
+        if (fresh != null && !offHours(hours)) message(this, "Yeni sifariş · " + fresh.optString("label"), fresh.optString("detail"), fresh.optString("key"));
     }
 
     /**
