@@ -106,14 +106,18 @@ views.pay = c => {
 
 const addrBox = a => `<div class="card xaddr" style="padding:2px 14px;margin-bottom:10px">${field('pin', 'Əlavə ünvan', `<input class="xa" value="${esc(a?.address)}">`, `<button type="button" class="iconbtn" data-act="deladdr" aria-label="Ünvanı sil">${ic('close', 'sm')}</button>`)}
   ${field('map', 'Xəritə keçidi', `<input class="xu" value="${esc(a?.address_url)}" placeholder="Waze və ya Google Maps linki">`)}</div>`;
+// Telefon xanaları: müştəri kartında və yeni satışda eynidir; hər nömrə öz xanasında, boş xana sayılmır
+const phField = (v, attrs = '') => field('phone', 'Telefon', `<input class="fph" value="${esc(v)}" type="tel" inputmode="tel" autocomplete="off" placeholder="50 123 45 67" ${attrs}>`);
+const phFields = (value, ro) => (phones(value).length ? phones(value) : ['']).map(p => phField(ph(p), ro ? 'readonly' : '')).join('')
+  + (ro ? '' : `<button type="button" class="btn ghost sm" id="addph" data-act="addph" style="margin-bottom:10px">${ic('plus', 'sm')}Daha bir nömrə</button>`);
+const phAdd = () => { $('#addph').insertAdjacentHTML('beforebegin', phField('')); $('#addph').previousElementSibling.querySelector('input').focus(); };
+const phValue = () => phones([...document.querySelectorAll('.fph')].map(i => i.value).join(',')).filter((p, i, all) => all.findIndex(x => intl(x) === intl(p)) === i).join(', ');
 views.custForm = c => {
-  const phField = v => field('phone', 'Telefon', `<input class="fph" value="${esc(v)}" type="tel" inputmode="tel" autocomplete="off" placeholder="50 123 45 67">`);
   page({
     title: c ? 'Müştərini redaktə et' : 'Yeni müştəri',
     body: `<h2 class="group">Məlumat</h2>
       ${field('user', 'Ad, soyad', inp('fname', c?.name, 'required'))}
-      ${(phones(c?.phone).length ? phones(c.phone) : ['']).map(p => phField(ph(p))).join('')}
-      <button type="button" class="btn ghost sm" id="addph" data-act="addph" style="margin-bottom:10px">${ic('plus', 'sm')}Daha bir nömrə</button>
+      ${phFields(c?.phone)}
       ${field('pin', 'Ünvan', inp('faddr', c?.address))}
       ${field('map', 'Xəritə keçidi', inp('furl', c?.address_url, 'placeholder="Waze və ya Google Maps linki"'))}
       ${field('pin', 'Zona', sel('fzone', zonesActive(), c?.zone_id, 'Avtomatik — ünvandan'), chev, 'auto')}
@@ -130,9 +134,9 @@ views.custForm = c => {
     a: {
       addaddr: () => { $('#extras').insertAdjacentHTML('beforeend', addrBox()); $('#extras').lastElementChild.querySelector('input').focus(); },
       deladdr: (_, el) => el.closest('.xaddr').remove(),
-      addph: () => { $('#addph').insertAdjacentHTML('beforebegin', phField('')); $('#addph').previousElementSibling.querySelector('input').focus(); },
+      addph: phAdd,
       save: (_, el) => busy(el, async () => {
-        const body = { name: val('fname'), phone: [...document.querySelectorAll('.fph')].map(i => i.value.trim()).filter(Boolean).join(', '), address: val('faddr'),
+        const body = { name: val('fname'), phone: phValue(), address: val('faddr'),
           address_url: (/https?:\/\/\S+/.exec(val('furl')) || [val('furl')])[0], /* paylaşılan mətn bütöv yapışdırılıbsa yalnız keçid qalır */ zone_id: val('fzone') || null, canister_count: val('fcan'), note: val('fnote'), repeat_days: val('frep') || null, repeat_qty: val('frepq') || null,
           addresses: [...document.querySelectorAll('.xaddr')].map(x => ({ address: x.querySelector('.xa').value.trim(), address_url: (/https?:\/\/\S+/.exec(x.querySelector('.xu').value) || [x.querySelector('.xu').value.trim()])[0] })).filter(a => a.address),
           opening_debt: c ? undefined : val('fdebt') };

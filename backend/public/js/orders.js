@@ -215,7 +215,7 @@ views.newOrder = N => {
   const pr = p => priceOf(p, c, N.prices), total = () => N.pickup ? 0 : round2(prods.reduce((s, p) => s + pr(p) * (N.items[p.id] || 0), 0) + N.dep * depPrice);
   const keep = () => {
     if (!$('#ndate')) return;
-    Object.assign(N, { date: val('ndate'), note: val('nnote'), pickup: $('#npick').checked, phone: val('nphone'), address: val('naddr'), url: val('nurl'), can: val('ncan'), zone: val('nzone') });
+    Object.assign(N, { date: val('ndate'), note: val('nnote'), pickup: $('#npick').checked, phone: phValue(), address: val('naddr'), url: val('nurl'), can: val('ncan'), zone: val('nzone') });
     if ($('#ncust')) N.name = val('ncust');
     if ($('#npaid')) N.paid = val('npaid');
     if ($('#ndriver')) N.driver = val('ndriver');
@@ -229,7 +229,7 @@ views.newOrder = N => {
           ${+c.debt > 0 ? `<p class="hint">Köhnə borc: <b class="num">${m(c.debt)}</b></p>` : ''}`
     : `${field('user', 'Müştəri', inp('ncust', N.name, `autocomplete="off" placeholder="${edit ? 'Ad və ya telefon yazın' : 'Ad, telefon və ya nömrə'}"`))}
           <div class="card list dense sale-hits" id="nhits" hidden></div><p class="hint" id="nnew" hidden></p>`}
-        ${field('phone', 'Telefon', inp('nphone', N.phone, `type="tel" inputmode="tel" autocomplete="off" placeholder="50 123 45 67" ${ro}`))}
+        ${phFields(N.phone, !edit)}
       </section>
       <section class="sale-b"><h2 class="group">Məhsul</h2>
         ${N.pickup ? '<p class="hint">Sürücü ünvana gedib boş bidonları götürür; satış və məbləğ yazılmır.</p>' : prods.map(p => field('drop', `<span data-line="${p.id}"></span>`, `<b>${esc(p.name)}</b>`, `${priceBtn(p.id)}<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1" aria-label="Azalt">−</button><input class="num" data-qty="${p.id}" type="number" inputmode="numeric" min="0" max="999" value="${N.items[p.id] || 0}" aria-label="${esc(p.name)} — miqdar"><button type="button" data-act="qty" data-arg="${p.id}:1" aria-label="Artır">+</button></span>`)).join('')}
@@ -251,6 +251,7 @@ views.newOrder = N => {
       </section></div>`,
     foot: `<button class="btn primary" data-act="create">${ic('check', 'sm')}${N.pickup ? 'Tapşırığı yarat' : 'Satışı yarat'}</button>`,
     a: {
+      addph: phAdd,
       unpick: () => { keep(); N.customer = null; N.name = ''; N.prices = {}; render(); $('#ncust')?.focus(); },
       pickc: id => { keep(); N.customer = hits.find(x => x.id === +id); N.prices = {}; render(); },
       addr: v => { keep(); useAddr(+v); render(); },
@@ -271,8 +272,8 @@ views.newOrder = N => {
           if (!N.name) return toast('Müştərini yazın');
           if (!edit) return toast('Müştərini siyahıdan seçin');
           if (!/\p{L}/u.test(N.name)) return toast('Yeni müştərinin adını yazın və ya siyahıdan seçin');
-          const first = phones(N.phone)[0];
-          const same = first && (await get('customers?q=' + encodeURIComponent(first))).rows[0];
+          let same; // yazılan nömrələrdən hər hansı biri başqa müştəridədirsə
+          for (const p of phones(N.phone)) if (same = (await get('customers?q=' + encodeURIComponent(p))).rows[0]) break;
           if (same && await ask('Bu nömrə artıq var', `${same.name} · ${phs(same.phone)}. Satış bu müştəriyə yazılsın?`, 'Bu müştərini seç')) { N.customer = same; N.prices = {}; return render(); }
           if (same) return toast('Nömrəni dəyişin və ya müştərini siyahıdan seçin');
           const body = { name: N.name, phone: N.phone, address: N.address, address_url: url, zone_id: N.zone || null, canister_count: can, note: '', addresses: [], opening_debt: 0 };
