@@ -121,7 +121,7 @@ views.products = () => {
 views.productForm = p => {
   page({
     title: p.id ? 'Məhsulu redaktə et' : 'Yeni məhsul',
-    body: `${field('drop', 'Ad', inp('pname', p.name))}${field('coin', 'Qiymət (₼)', inp('pprice', p.price ?? '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+    body: `${field('drop', 'Ad', inp('pname', p.name))}${field('coin', 'Qiymət (₼)', inp('pprice', p.price ?? '', 'inputmode="decimal"'))}
       <div class="card" style="padding:2px 14px"><label class="check"><input type="checkbox" id="pcan" ${p.is_canister ? 'checked' : ''}>Bidonlu məhsul (müştərinin bidon sayına təsir edir)</label>
       <label class="check"><input type="checkbox" id="pact" ${p.active ? 'checked' : ''}>Aktivdir</label></div>`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
@@ -139,7 +139,7 @@ views.settings = async (_, current) => {
   page({
     title: 'Ayarlar',
     body: `      ${P().admin ? `<h2 class="group">Parametrlər</h2>
-      ${field('drop', 'Bidon dəyəri (₼)', inp('s_canister_price', st.canister_price, 'type="number" inputmode="decimal" min="0"'))}
+      ${field('drop', 'Bidon dəyəri (₼)', inp('s_canister_price', st.canister_price, 'inputmode="decimal"'))}
       ${field('phone', 'Günlük zəng limiti', inp('s_daily_call_limit', st.daily_call_limit, 'type="number" inputmode="numeric" min="0"'))}
       ${field('clock', 'Passiv müştəri müddəti (gün)', inp('s_inactive_days', st.inactive_days, 'type="number" inputmode="numeric" min="1"'))}
       <button class="btn ghost" data-act="saveSettings">Parametrləri saxla</button>

@@ -50,6 +50,12 @@ function setTab(name) {
   if (nav) updateTabs(nav, false);
   render();
 }
+// Məbləğ xanaları: "12,5" də "12.5" kimi oxunur (type="number" vergülü atıb 125 edirdi). Bir ayırıcı, iki onluq rəqəm.
+document.addEventListener('input', e => {
+  if (e.target.inputMode !== 'decimal') return;
+  const v = e.target.value, n = /^-?\d*(\.\d{0,2})?/.exec(v.replace(/,/g, '.').replace(/[^\d.-]/g, ''))[0];
+  if (n !== v) e.target.value = n;
+}, true);
 addEventListener('popstate', () => { S.stack.pop(); if (S.token && S.boot) render(); });
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');

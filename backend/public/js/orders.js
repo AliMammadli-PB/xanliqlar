@@ -136,7 +136,7 @@ views.order = o => {
         ${mine && st !== 'cancelled' ? `<button class="btn ghost sm" data-act="cam">${ic('video', 'sm')}${o.has_photo ? 'Yeni şəkil' : 'Şəkil çək'}</button><button class="btn ghost sm" data-act="gal">${ic('dl', 'sm')}Qalereyadan</button>` : ''}</div>` : ''}
       ${pending && mine ? `
         <h2 class="group">Ödəniş</h2>
-        ${field('coin', 'Alınan məbləğ (₼)', inp('paid', X.paid ?? rest, 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+        ${field('coin', 'Alınan məbləğ (₼)', inp('paid', X.paid ?? rest, 'inputmode="decimal"'))}
         <div class="chips wrap" style="margin:0 0 10px">
           <span class="chip" data-act="amt" data-arg="${rest}">Sifariş: ${m(rest)}</span>
           ${oldDebt ? `<span class="chip" data-act="amt" data-arg="${due}">Borcla: ${m(due)}</span>` : ''}
@@ -238,7 +238,7 @@ views.newOrder = N => {
       </section>
       <section class="sale-c">
         ${N.pickup ? '' : `<div class="total" style="margin:6px 0 10px"><span class="k">Cəm qiymət</span><span class="v num" id="ntotal"></span></div>
-        ${P().payments ? `${field('coin', 'İndi ödənilən məbləğ (₼)', inp('npaid', N.paid, 'type="number" inputmode="decimal" min="0" step="0.01" placeholder="0 — çatdıranda alınacaq"'), '<button type="button" class="tag" data-act="full" style="border:0;font:inherit">tam</button>')}
+        ${P().payments ? `${field('coin', 'İndi ödənilən məbləğ (₼)', inp('npaid', N.paid, 'inputmode="decimal" placeholder="0 — çatdıranda alınacaq"'), '<button type="button" class="tag" data-act="full" style="border:0;font:inherit">tam</button>')}
           <div class="seg">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<button type="button" class="chip ${N.method === k ? 'on' : ''}" data-act="method" data-arg="${k}" aria-pressed="${N.method === k}">${l}</button>`).join('')}</div>` : ''}`}
         ${field('cal', 'Tarix', inp('ndate', N.date, 'type="date"'))}
         ${addrs.length > 1 ? `<h2 class="group">Çatdırılacaq ünvan</h2>${addrs.map((a, i) => `<div data-act="addr" data-arg="${i}">${field('pin', 'Ünvan ' + (i + 1), `<b>${esc(a.address || 'Ünvan yazılmayıb')}</b>`, N.addr === i ? `<span class="tag">${ic('check', 'sm')}</span>` : '')}</div>`).join('')}` : ''}

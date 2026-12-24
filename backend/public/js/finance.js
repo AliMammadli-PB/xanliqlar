@@ -82,13 +82,13 @@ views.cash = async (_, current) => {
     body: `${P().admin ? `<div class="chips" style="margin-top:2px">${pickChip('kstaff', who, 'Mənim kassam', KV.staff)}</div>` : ''}
       ${hero('Cibdə olan pul', `${num(r.balance)}<small>₼</small>`, { stats: [['Bu gün yığılan', '+' + m(r.collected_today), 'pos'], ['Bu gün xərc', '−' + m(r.spent_today)]] })}
       ${KV.staff ? '' : `<div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="expense">${ic('plus', 'sm')}Xərc əlavə et</button><button class="btn ghost sm" data-act="hand">${ic('wallet', 'sm')}Təhvil ver</button></div>`}
-      <div class="seg ktabs" style="margin-top:14px" role="tablist">${KTABS.map(([k, l]) => `<button type="button" role="tab" class="chip ${KV.tab === k ? 'on' : ''}" data-act="tab" data-arg="${k}" aria-selected="${KV.tab === k}">${l}<small class="num">${sgn(sumOf(of(k)))}</small></button>`).join('')}</div>
+      <div class="seg ktabs" style="margin-top:14px" role="tablist">${KTABS.map(([k, l]) => `<button type="button" role="tab" class="chip ${KV.tab === k ? 'on' : ''}" data-act="ktab" data-arg="${k}" aria-selected="${KV.tab === k}">${l}<small class="num">${sgn(sumOf(of(k)))}</small></button>`).join('')}</div>
       <div class="chips" style="margin:10px 0 0" aria-label="Dövr">${KPER.map(([k, l]) => `<button type="button" class="chip ${KV.days === k ? 'on' : ''}" data-act="days" data-arg="${k}" aria-pressed="${KV.days === k}">${l}</button>`).join('')}</div>
       <div class="sec"><h2>${rows.length} yazı</h2><span class="num ${sumOf(rows) > 0 ? 'pos' : ''}">${sgn(sumOf(rows))}</span></div>
       ${byDay(rows) || `<div class="card">${empty('wallet', 'Bu dövrdə yazı yoxdur')}</div>`}
       ${r.moves.length >= 3000 ? '<p class="hint">Ən son 3000 yazı göstərilir — daha qısa dövr seçin.</p>' : ''}`,
     a: { edit: id => go('expense', { edit: r.moves.find(x => x.kind === 'out' && String(x.id) === id) }), expense: () => go('expense', {}), hand: () => go('expense', { hand: true, balance: r.balance }),
-      cust: id => go('customer', +id), days: v => { KV.days = v; render(); }, tab: v => { KV.tab = v; render(); },
+      cust: id => go('customer', +id), days: v => { KV.days = v; render(); }, ktab: v => { KV.tab = v; render(); },
       kstaff: async () => { const v = await choose('Kassa', [{ id: '', name: 'Mənim kassam' }, ...staff.filter(s => s.active !== false && s.id !== U().id)], KV.staff); if (v !== undefined) { KV.staff = v; render(); } } },
   });
 };
@@ -111,7 +111,7 @@ views.expense = X => {
       <h2 class="group">Kassa əməliyyatı</h2>
       ${hand ? '' : `<div class="chips wrap" style="margin:0 0 12px">${[...new Set([...cats, X.cat])].map(c => `<span class="chip ${X.cat === c ? 'on' : ''}" data-act="cat" data-arg="${esc(c)}">${esc(c)}</span>`).join('')}</div>`}
       ${admin ? `<div class="row2" style="margin:-4px 0 12px"><button class="btn ghost sm" data-act="addcat">${ic('plus', 'sm')}Yeni kateqoriya</button><button class="btn ghost sm" data-act="delcat">«${esc(X.cat)}» sil</button></div>` : ''}
-      ${field('coin', 'Məbləğ (₼)', inp('eamount', E ? E.amount : X.hand && X.balance > 0 ? X.balance : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+      ${field('coin', 'Məbləğ (₼)', inp('eamount', E ? E.amount : X.hand && X.balance > 0 ? X.balance : '', 'inputmode="decimal"'))}
       ${field('note', 'Qeyd', inp('enote', E ? E.sub : '', 'placeholder="İstəyə görə"'))}
       ${E || hand ? '' : `<button type="button" class="btn ghost sm" data-act="savetpl">${ic('plus', 'sm')}Şablon kimi saxla</button>`}
       ${E ? `<button class="btn danger" style="margin-top:10px" data-act="del">${hand ? 'Təhvili sil' : 'Xərci sil'}</button>` : ''}`,

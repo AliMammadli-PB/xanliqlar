@@ -88,7 +88,7 @@ views.pay = c => {
     title: 'Ödəniş al',
     body: `${hero(esc(c.name), `${num(Math.max(0, c.debt))}<small>₼ borc</small>`)}
       <h2 class="group">Ödəniş</h2>
-      ${field('coin', 'Məbləğ (₼)', inp('pamount', c.debt > 0 ? c.debt : '', 'type="number" inputmode="decimal" min="0" step="0.01"'))}
+      ${field('coin', 'Məbləğ (₼)', inp('pamount', c.debt > 0 ? c.debt : '', 'inputmode="decimal"'))}
       <div class="seg">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<button type="button" class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}" aria-pressed="${X.method === k}">${l}</button>`).join('')}</div>
       ${field('note', 'Qeyd', inp('pnote', '', 'placeholder="İstəyə görə"'))}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Ödənişi yaz</button>`,
@@ -127,7 +127,7 @@ views.custForm = c => {
       <h2 class="group">Daimi sifariş</h2>
       <div class="row2">${field('clock', 'Hər neçə gündən bir', inp('frep', c?.repeat_days ?? '', 'type="number" inputmode="numeric" min="1" max="90" placeholder="yoxdur"'))}${field('drop', 'Neçə bidon', inp('frepq', c?.repeat_qty ?? '', 'type="number" inputmode="numeric" min="1" max="50" placeholder="1"'))}</div>
       <p class="hint" style="margin-top:0">Yazılsa, son sifarişdən bu qədər gün keçəndə sifariş özü yaranır və zonanın sürücüsünə düşür. Boş qoysanız söndürülür.</p>
-      ${c ? '' : field('coin', 'Açılış borcu (₼)', inp('fdebt', 0, 'type="number" inputmode="decimal" step="0.01"'))}
+      ${c ? '' : field('coin', 'Açılış borcu (₼)', inp('fdebt', 0, 'inputmode="decimal"'))}
       ${field('note', 'Qeyd', inp('fnote', c?.note))}
       ${c ? `<button class="btn danger" style="margin-top:8px" data-act="del">Müştərini sil</button>` : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
