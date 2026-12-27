@@ -78,7 +78,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - **Sürücünün zonaları:** İşçilər → sürücü → bir neçə zona seçilir (`staff.zone_ids`; `zone_id` birincisidir, köhnə tətbiqlər üçün qalır). Sürücü bu zonaların müştərilərini görür, sürücüsüz yaradılan sifariş zonaya görə ona düşür.
 - **Sifarişdə hüquqlar:** sürücü öz gözləyən sifarişində yalnız sayı və plan gününü dəyişir. Ləğv, bərpa, sürücü dəyişmə və silmə "Bütün sifarişlər" icazəsi ilədir.
 - **Çatdırılmış sifarişin ləğvi və ya silinməsi** çatdırmanı geri qaytarır: həmin sifarişə yazılmış ödəniş silinir (sürücünün kassası da azalır), müştərinin bidon sayı əvvəlki halına qayıdır (`orders.returned`). Silinən sifariş bərpa olunmur.
-- **Satışsız tapşırıq** (`orders.pickup`): Yeni sifariş → "Satışsız — yalnız boş bidon götürmə". Məhsul və məbləğ yoxdur; sürücü götürdüyü bidon sayını yazıb bağlayır.
+- **Satışsız tapşırıq** (`orders.pickup`): Yeni sifariş → "Satışsız — yalnız boş bidon götürmə". Məhsul və məbləğ yoxdur; sürücü «Neçə bidon təhvil aldınız?» xanasını doldurub bağlayır (boş buraxmaq olmur). Müştəridəki bidon sıfırlanır (1.7.11: `returned` = götürülən, `canister_total: 0`; həmin gedişdə su da verilibsə, yalnız o qalır); ləğvdə əvvəlki say qayıdır.
 - **Telefon:** bir müştəridə bir neçə nömrə ola bilər (bir sütunda, vergüllə). Yazılan nömrə `+994XXXXXXXXX` şəklinə salınır; axtarış `050…`, `50…` və `+99450…` yazılışlarının hamısını tapır.
 - **Ünvan → Waze:** Waze keçidi olduğu kimi açılır. Keçid yoxdursa və ünvanda koordinat varsa (`40°23'17.4"N 49°48'12.3"E` və ya `40.38, 49.80`), Waze həmin nöqtəyə yol göstərir; yoxdursa ünvan mətni Waze-də axtarılır. "Xəritə keçidi" xanasına paylaşılan mətn bütöv yapışdırıla bilər — yalnız keçid saxlanır. Qısa Google keçidləri (`maps.app.goo.gl`) koordinatsızdır, ona görə Google Maps-də açılır.
 
@@ -141,6 +141,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 - Yerləşdirəndə `./xanliqlar-server --init` lazımdır (yeni cədvəl və sütun).
 
 ## Telefon və sayt paneli bərabərdir (1.6.1)
+- Paneldə «Yeni müştəri» və «Redaktə et» tətbiqin öz formasını açır (1.7.11): bir neçə ünvan və telefon, zona, daimi sifariş. Panelin ayrıca redaktə forması yoxdur.
 - Panelin admini tətbiqdə super admindir: boş bidonun sayı, hərəkətin silinməsi, işçilər, məhsullar, zonalar, ayarlar paneldə də var. Operatorlar satıcı hüququnda qalır. Admini məhdudlaşdırmaq üçün boss onun `sayt:…` hesabını söndürür; super admin hesablarını yalnız boss idarə edir.
 - Daxili admin hesabında idarəetmə yalnız panelin parolu dəyişəndən sonra açılır (Sayt məzmunu → Panelin parolu; heş `data/admin-pass.json`-dadır). Girişdə bir ünvandan 10 dəqiqədə 10 səhv cəhdə icazə var.
 - **Satışda qiyməti dəyişmək** ayrıca icazədir (`prices`): panelin admininə həmişə verilir (parol şərti yoxdur), boss istənilən işçiyə "İşçilər"dən verə bilər. Dəyişən qiymət həmin müştəri üçün yadda qalır; məhsulun ümumi qiyməti yalnız boss/super admindədir.

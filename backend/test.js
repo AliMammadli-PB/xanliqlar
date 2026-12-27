@@ -153,5 +153,14 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
   const ice = await ok(driver, 'GET', 'rtc/ice');
   assert(ice.iceServers.length >= 1 && ice.iceServers[0].urls.length, 'ICE serverləri');
   if (process.env.EXPECT_TURN) { const t = ice.iceServers[1]; assert(t && t.username && t.credential, 'TURN müvəqqəti parolu'); }
+
+  // Boş bidon götürmə: götürülən say sifarişdə qalır, müştəridəki sıfırlanır (kartdakı saydan asılı olmadan), ləğvdə geri qayıdır
+  for (const [had, took] of [[3, 3], [5, 2], [0, 2]]) {
+    const pc = await ok(admin, 'POST', 'customers', { name: `Bidon ${had}/${took}`, phone: `05577700${had}${took}`, address: 'Sınaq 1', canister_count: had });
+    const po = await ok(admin, 'POST', 'orders', { customer_id: pc.id, plan_date: today, pickup: true, items: [] });
+    await ok(admin, 'POST', `orders/${po.id}/complete`, { paid: 0, returned: took, canister_total: 0 });
+    assert.equal((await ok(admin, 'GET', `orders/${po.id}`)).returned, took); assert.equal((await ok(admin, 'GET', `customers/${pc.id}`)).canister_count, 0);
+    await ok(admin, 'PUT', `orders/${po.id}`, { status: 'cancelled' }); assert.equal((await ok(admin, 'GET', `customers/${pc.id}`)).canister_count, had);
+  }
   console.log('BÜTÜN YOXLAMALAR KEÇDİ');
 })().catch(e => { console.error('XƏTA:', e.message); process.exit(1); });

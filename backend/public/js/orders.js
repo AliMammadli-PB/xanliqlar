@@ -2,7 +2,7 @@
 // ── sifarişlər ──────────────────────────────────────────────────────────────
 const OV = { day: today(), status: 'pending', driver: '', zone: '', rows: [] };
 const ostatus = o => S.done[o.id] && o.status === 'pending' ? 'completed' : o.status;
-const itemsText = o => (o.items || []).map(i => `${i.name} × ${i.qty}`).join(', ') || (o.pickup ? 'Boş bidon götürmə' : '');
+const itemsText = o => (o.items || []).map(i => `${i.name} × ${i.qty}`).join(', ') || (o.pickup ? 'Boş bidon götürmə' + (o.returned ? ` × ${o.returned}` : '') : '');
 const BADGE = { pending: '<span class="badge wait">Gözləyir</span>', completed: `<span class="badge done">Çatdı</span>`, cancelled: '<span class="badge cancel">Ləğv</span>' };
 const oid = o => o.id < 0 ? 'yeni' : '#' + o.id; // mənfi id — hələ serverə göndərilməyib
 const LOCAL = '<span class="badge local">göndərilməyib</span>';
@@ -94,13 +94,14 @@ views.noticeOrder = async (id, current) => {
 views.order = o => {
   const st = ostatus(o), canisters = (o.items || []).filter(i => i.is_canister).reduce((s, i) => s + i.qty, 0);
   const oldDebt = round2(Math.max(0, st === 'pending' ? +o.debt + +o.paid : o.debt - o.total_amount + o.paid)); // gözləyən satışda o.paid — qabaqcadan alınan pul, borcdan artıq çıxılıb
-  const X = views.order.x = views.order.x?.id === o.id ? views.order.x : { id: o.id, returned: o.pickup && !canisters ? o.canister_count || 1 : canisters, adj: 0, method: 'cash',
+  const X = views.order.x = views.order.x?.id === o.id ? views.order.x : { id: o.id, returned: canisters, adj: 0, method: 'cash',
     date: o.plan_date, driver: o.driver_id || '', prices: {}, address: o.address || '', url: o.address_url || '', items: Object.fromEntries((o.items || []).map(i => [i.product_id, i.qty])) };
   const pending = st === 'pending', can = P(), mine = can.deliver || can.orders;
   const prods = S.boot.products.filter(p => p.active || X.items[p.id]);
-  const keep = () => { if ($('#paid')) X.paid = $('#paid').value; if ($('#oaddr')) { X.address = $('#oaddr').value; X.url = $('#ourl').value; } if ($('#odate')) X.date = val('odate'); if ($('#odriver')) X.driver = val('odriver'); };
+  const keep = () => { if ($('#paid')) X.paid = $('#paid').value; if ($('#oaddr')) { X.address = $('#oaddr').value; X.url = $('#ourl').value; } if ($('#ptaken')) X.taken = $('#ptaken').value; if ($('#odate')) X.date = val('odate'); if ($('#odriver')) X.driver = val('odriver'); };
   // müştəridə qalacaq bidon: indiki + verilən − qaytarılan (+ sürücünün əl düzəlişi); qaytarılan artanda özü azalır
   const bidons = () => Math.max(0, +o.canister_count + prods.filter(p => p.is_canister).reduce((s, p) => s + (X.items[p.id] || 0), 0) - X.returned + X.adj);
+  const given = () => prods.filter(p => p.is_canister).reduce((s, p) => s + (X.items[p.id] || 0), 0); // bidon götürmə sifarişində su da verilibsə, müştəridə yalnız o qalır
   const pr = p => +(X.prices[p.id] ?? (o.items || []).find(i => i.product_id === p.id)?.unit_price ?? p.price);
   // Say və ya qiymət dəyişəndə məbləğ dərhal yenilənir; saxlanmamış dəyişiklik çatdıranda özü yazılır
   const lines = pending && mine ? prods.filter(p => X.items[p.id] > 0).map(p => ({ product_id: p.id, name: p.name, qty: X.items[p.id], unit_price: pr(p), is_canister: p.is_canister })) : o.items || [];
@@ -122,7 +123,8 @@ views.order = o => {
           <a class="btn ghost sm" href="${esc(mapUrl(o))}" target="_blank" rel="noopener">${ic('map', 'sm')}Yol göstər</a></div></div>
       <div class="card">
         ${lines.map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('')}${+o.deposit ? `<div class="line"><span class="k">Bidon girovu × ${o.deposit}</span><span class="v num">${m(o.deposit_amount)}</span></div>` : ''}${'' || (o.pickup ? '<div class="line"><span class="k">Satışsız tapşırıq</span><span class="v">Boş bidon götürmə</span></div>' : '')}
-        ${pending && (canisters || o.pickup) ? `<div class="line"><span class="k">Müştəridə bidon</span><span class="stepper"><button data-act="tot" data-arg="-1" aria-label="Azalt">−</button><b class="num">${bidons()}</b><button data-act="tot" data-arg="1" aria-label="Artır">+</button></span></div>` : ''}
+        ${o.pickup && st !== 'cancelled' ? `<div class="line"><span class="k">${pending ? 'Müştəridə yazılan bidon' : 'Təhvil alınan bidon'}</span><span class="v num">${(pending ? o.canister_count : o.returned) || 0}</span></div>` : ''}
+        ${pending && canisters && !o.pickup ? `<div class="line"><span class="k">Müştəridə bidon</span><span class="stepper"><button data-act="tot" data-arg="-1" aria-label="Azalt">−</button><b class="num">${bidons()}</b><button data-act="tot" data-arg="1" aria-label="Artır">+</button></span></div>` : ''}
         ${oldDebt ? `<div class="line"><span class="k">Köhnə borc</span><span class="v debt num">+${m(oldDebt)}</span></div>` : ''}
         ${pending && +o.paid ? `<div class="line"><span class="k">Qabaqcadan ödənilib</span><span class="v num">−${m(o.paid)}</span></div>` : ''}
         <div class="total"><span class="k">${pending ? 'Ödəniləcək' : 'Sifariş məbləği'}</span><span class="v num">${m(pending ? due : o.total_amount)}</span></div>
@@ -134,6 +136,10 @@ views.order = o => {
       ${o.note ? `<div class="card"><div class="kv"><span>Qeyd</span><b>${esc(o.note)}</b></div></div>` : ''}
       ${o.id > 0 && (mine || o.has_photo) ? `<div class="row2" style="margin:10px 0">${o.has_photo ? `<button class="btn ghost sm" data-act="photo">${ic('eye', 'sm')}Şəkli göstər</button>` : ''}
         ${mine && st !== 'cancelled' ? `<button class="btn ghost sm" data-act="cam">${ic('video', 'sm')}${o.has_photo ? 'Yeni şəkil' : 'Şəkil çək'}</button><button class="btn ghost sm" data-act="gal">${ic('dl', 'sm')}Qalereyadan</button>` : ''}</div>` : ''}
+      ${pending && mine && o.pickup ? `
+        <h2 class="group">Təhvil alınan boş bidon</h2>
+        ${field('drop', 'Neçə bidon təhvil aldınız?', inp('ptaken', X.taken ?? '', 'type="number" inputmode="numeric" min="1" step="1" placeholder="Sayı yazın"'), +o.canister_count > 0 ? `<button type="button" class="tag" data-act="takeall" style="border:0;font:inherit">hamısı: ${o.canister_count}</button>` : '')}
+        <p class="hint" style="margin-top:0">Təsdiqdən sonra müştəridə bidon ${given()} olacaq.</p>` : ''}
       ${pending && mine ? `
         <h2 class="group">Ödəniş</h2>
         ${field('coin', 'Alınan məbləğ (₼)', inp('paid', X.paid ?? rest, 'inputmode="decimal"'))}
@@ -165,6 +171,7 @@ views.order = o => {
         if (prods.find(p => p.id === +id)?.is_canister) X.returned = Math.max(0, X.returned + X.items[id] - was);
         render();
       },
+      takeall: () => { $('#ptaken').value = o.canister_count; },
       amt: v => { $('#paid').value = v; },
       method: v => { keep(); X.method = v; render(); },
       deliver: (_, el) => busy(el, async () => {
@@ -172,8 +179,11 @@ views.order = o => {
         if (!(paid >= 0)) return toast('Məbləğ səhvdir');
         keep(); const e = edits();
         if (e.items && !e.items.length && !o.pickup) return toast('Məhsul sayı 0-dır');
+        const taken = o.pickup ? parseInt(X.taken, 10) : 0;
+        if (o.pickup && !(taken > 0)) { $('#ptaken').focus(); return toast('Neçə bidon təhvil aldığınızı yazın'); }
+        if (taken && taken < o.canister_count && !await ask(`${taken} bidon təhvil alındı?`, `Müştəridə ${o.canister_count} bidon yazılıb. Təsdiqdən sonra müştəridəki say ${given()} olacaq.`, 'Təsdiqlə')) return;
         if (Object.keys(e).length) await send('PUT', `orders/${o.id}`, e, true);
-        const r = await send('POST', `orders/${o.id}/complete`, { paid, method: X.method, returned: X.returned, ...(X.adj ? { canister_total: bidons() } : {}), pay_uuid: uuid() }, true);
+        const r = await send('POST', `orders/${o.id}/complete`, { paid, method: X.method, returned: o.pickup ? taken : X.returned, ...(o.pickup ? { canister_total: given() } : X.adj ? { canister_total: bidons() } : {}), pay_uuid: uuid() }, true);
         views.order.x = null; haptic(1); if (r.queued) { S.done[o.id] = 1; kv.set('done', S.done); } else toast(o.pickup && !canisters ? 'Bidon götürüldü' : 'Sifariş tamamlandı');
         back();
       }),

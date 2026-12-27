@@ -182,11 +182,11 @@ function applyLocal(op) {
     const o = snap?.orders.find(x => x.id === +m[1]), paid = +b.paid || 0;
     op.label = `Çatdırma · ${o?.customer_name || 'sifariş #' + m[1]}`;
     if (!o || o.status !== 'pending') return;
-    Object.assign(o, { status: 'completed', completed_at: now, paid: round2(+o.paid + paid) });
+    Object.assign(o, { status: 'completed', completed_at: now, returned: +b.returned || 0, paid: round2(+o.paid + paid) });
     const c = cust(o.customer_id);
     if (c) {
       c.debt = round2(+c.debt + +o.total_amount - paid); c.last_order_at = now;
-      c.canister_count = Math.max(0, c.canister_count + o.items.filter(i => i.is_canister).reduce((s, i) => s + i.qty, 0) - (+b.returned || 0));
+      c.canister_count = b.canister_total ?? Math.max(0, c.canister_count + o.items.filter(i => i.is_canister).reduce((s, i) => s + i.qty, 0) - (+b.returned || 0));
       debtTo(c);
     }
     cash('in', o.customer_name, b.method || 'cash', paid, b.method !== 'transfer');
