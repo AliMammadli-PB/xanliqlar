@@ -210,7 +210,7 @@ views.order = o => {
 };
 
 // Yeni satış: hamısı bir ekranda. Müştəri yazıla-yazıla axtarılır; siyahıdan seçilməsə, yazılan ad yeni müştəri kimi yaradılır.
-// Əl ilə dəyişdirilən ünvan yalnız bu satışa yazılır; telefon, bidon sayı və boş ünvan müştərinin kartına da düşür.
+// Dəyişdirilən ünvan, xəritə keçidi, telefon və bidon sayı müştərinin kartına da düşür (müştəri dəyişmək icazəsi olanda).
 views.newOrder = N => {
   N.items = N.items ?? Object.fromEntries(S.boot.products.filter(p => p.active).map((p, i) => [p.id, i === 0 ? 1 : 0]));
   N.date = N.date ?? today(); N.driver = N.driver ?? ''; N.note = N.note ?? ''; N.prices = N.prices ?? {}; N.method = N.method ?? 'cash'; N.paid = N.paid ?? ''; N.dep = N.dep ?? 0;
@@ -254,6 +254,7 @@ views.newOrder = N => {
         ${addrs.length > 1 ? `<h2 class="group">Çatdırılacaq ünvan</h2>${addrs.map((a, i) => `<div data-act="addr" data-arg="${i}">${field('pin', 'Ünvan ' + (i + 1), `<b>${esc(a.address || 'Ünvan yazılmayıb')}</b>`, N.addr === i ? `<span class="tag">${ic('check', 'sm')}</span>` : '')}</div>`).join('')}` : ''}
         ${field('pin', 'Ünvan', `<textarea id="naddr" rows="2" placeholder="Küçə, bina, mənzil">${esc(N.address)}</textarea>`)}
         ${field('map', 'Ünvan URL (xəritə keçidi)', inp('nurl', N.url, 'inputmode="url" placeholder="Waze və ya Google Maps linki"'))}
+        ${c && edit ? '<p class="hint">Ünvan və keçid dəyişsə, müştərinin kartına da yazılır.</p>' : ''}
         ${field('pin', 'Zona', sel('nzone', zonesActive(), N.zone, 'Avtomatik — ünvandan'), chev, 'auto')}
         ${P().orders ? field('truck', 'Sürücü', sel('ndriver', S.boot.drivers.map(d => ({ id: d.id, name: `${d.name} · ${zns(d)}` })), N.driver, 'Avtomatik (zonaya görə)'), chev, N.driver ? '' : 'auto') : ''}
         ${field('drop', 'Bidon sayı (hazırda müştəridə olan)', inp('ncan', N.can, `type="number" inputmode="numeric" min="0" ${ro}`))}
@@ -294,11 +295,14 @@ views.newOrder = N => {
           const ch = {};
           if (N.phone !== cphone) ch.phone = N.phone;
           if (can !== (c.canister_count ?? 0)) ch.canister_count = can;
-          if (!N.addr && !c.address && N.address) Object.assign(ch, { address: N.address, address_url: url });
-          else if (!N.addr && N.address === (c.address || '') && !c.address_url && url) ch.address_url = url;
-          if (Object.keys(ch).length) {
+          // seçilmiş ünvan (əsas və ya əlavə) kartda dəyişir; boşaldılmış xana kartdakı ünvanı, mətn dəyişməyibsə keçidi də silmir
+          const old = addrs[N.addr || 0] || {}, adr = N.address || old.address || '', link = url || (adr === (old.address || '') ? old.address_url || '' : '');
+          const moved = adr !== (old.address || '') || link !== (old.address_url || '');
+          if (moved && !N.addr) Object.assign(ch, { address: adr, address_url: link });
+          if (moved || Object.keys(ch).length) {
             const f = await get('customers/' + c.id); // qeyd və dəyişmə vaxtı siyahı sətrində yoxdur
-            await send('PUT', 'customers/' + c.id, { name: f.name, phone: f.phone, address: f.address, address_url: f.address_url, note: f.note, canister_count: f.canister_count, zone_id: ch.address ? N.zone || null : f.zone_id, base_updated_at: f.updated_at, ...ch }, true);
+            if (moved && N.addr) ch.addresses = (f.addresses || []).map((a, i) => i === N.addr - 1 ? { address: adr, address_url: link } : a);
+            await send('PUT', 'customers/' + c.id, { name: f.name, phone: f.phone, address: f.address, address_url: f.address_url, note: f.note, canister_count: f.canister_count, zone_id: moved && !N.addr ? N.zone || null : f.zone_id, base_updated_at: f.updated_at, ...ch }, true);
             cu = N.customer = { ...c, ...ch };
           }
         }

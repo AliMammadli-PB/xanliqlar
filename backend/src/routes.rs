@@ -803,15 +803,29 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
 
         // Anbar. Qalıq = qəbul və düzəlişlərin cəmi − həmin məhsulun ilk qəbulundan sonra tamamlanmış satışlar
-        // (ayrıca sayğac saxlanmır: sifariş ləğv olunanda və ya silinəndə qalıq özü düzəlir).
+        // (ayrıca sayğac saxlanmır: sifariş ləğv olunanda və ya silinəndə qalıq özü düzəlir) − sürücülərin götürüb hələ satmadığı.
+        // Götürmə (load) yazılan sürücüdə qalıq satışda yox, götürəndə azalır; yazılmayan sürücüdə əvvəlki kimi satışda.
         "GET /api/stock" => {
             let days = fmt(or(num_s(c.q("days")), 0.0).clamp(0.0, 365.0)); // boş bidon cədvəlinin dövrü; 0 = bu gün
-            let products = db.rows(
-                "SELECT p.id, p.name, EXISTS (SELECT 1 FROM stock_moves m WHERE m.product_id = p.id) AS tracked,
-                   (COALESCE((SELECT sum(m.qty) FROM stock_moves m WHERE m.product_id = p.id), 0)
-                    - COALESCE((SELECT sum(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.product_id = p.id AND o.status = 'completed'
-                                AND o.completed_at >= (SELECT min(m.created_at) FROM stock_moves m WHERE m.product_id = p.id)), 0))::int AS stock
-                 FROM products p WHERE p.active ORDER BY p.id", p![]).await?;
+            // v: sürücünün maşınında olan dolu bidon = götürdüyü − ilk qeydin günündən bəri satdığı
+            const VAN: &str = "v AS (SELECT l.driver_id, l.product_id, l.n - COALESCE((SELECT sum(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id
+                                 WHERE i.product_id = l.product_id AND o.driver_id = l.driver_id AND o.status = 'completed' AND o.completed_at::date >= l.since), 0) AS van
+                               FROM (SELECT driver_id, product_id, -sum(qty) AS n, min(created_at)::date AS since FROM stock_moves WHERE kind = 'load' GROUP BY 1, 2) l)";
+            let products = db.rows(&format!(
+                "WITH {VAN}, s AS (SELECT product_id, sum(qty) AS n, min(created_at) AS since FROM stock_moves WHERE kind <> 'load' AND product_id IS NOT NULL GROUP BY 1)
+                 SELECT p.id, p.name, s.n IS NOT NULL AS tracked,
+                   (COALESCE(s.n, 0)
+                    - COALESCE((SELECT sum(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.product_id = p.id AND o.status = 'completed' AND o.completed_at >= s.since), 0)
+                    - COALESCE((SELECT sum(GREATEST(v.van, 0)) FROM v WHERE v.product_id = p.id), 0))::int AS stock
+                 FROM products p LEFT JOIN s ON s.product_id = p.id WHERE p.active ORDER BY p.id"), p![]).await?;
+            // loads: hər sürücünün seçilmiş dövrdə götürdüyü və satdığı dolu bidon; van = null — götürmə hələ yazılmayıb
+            let loads = db.rows(&format!(
+                "WITH {VAN} SELECT d.id, d.name,
+                   COALESCE((SELECT -sum(m.qty) FROM stock_moves m WHERE m.kind = 'load' AND m.driver_id = d.id AND m.created_at::date >= current_date - $1::int), 0)::int AS taken,
+                   COALESCE((SELECT sum(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id
+                             WHERE p.is_canister AND o.driver_id = d.id AND o.status = 'completed' AND o.completed_at::date >= current_date - $1::int), 0)::int AS sold,
+                   (SELECT sum(v.van)::int FROM v WHERE v.driver_id = d.id) AS van
+                 FROM staff d WHERE (d.role = 'driver' AND d.active) OR EXISTS (SELECT 1 FROM v WHERE v.driver_id = d.id AND v.van <> 0) ORDER BY d.name"), p![days.clone()]).await?;
             // collected/handed — seçilmiş dövr üzrə, left — bütün dövr üzrə təhvil verilməmiş (maşında qalan) boş bidon.
             // Sürücüsü olmayan sətir (id = null): sürücü təyin edilməmiş satışlarda qaytarılan bidonlar.
             let drivers = db.rows(
@@ -826,20 +840,27 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                  ORDER BY m.created_at DESC, m.id DESC LIMIT 60", p![]).await?;
             let empties = db.row("SELECT COALESCE(sum(qty), 0)::int AS n FROM stock_moves WHERE product_id IS NULL", p![]).await?.map(|r| r["n"].clone()).unwrap_or(json!(0));
             let out = db.row("SELECT COALESCE(sum(canister_count), 0)::int AS n FROM customers WHERE active", p![]).await?.map(|r| r["n"].clone()).unwrap_or(json!(0));
-            json!({ "products": products, "drivers": drivers, "moves": moves, "empties": empties, "at_customers": out })
+            json!({ "products": products, "drivers": drivers, "loads": loads, "moves": moves, "empties": empties, "at_customers": out })
         }
         // in — mal qəbulu (+); adjust — sayım düzəlişi (±, yalnız admin); empties — boş bidon: + sürücünün təhvil verdiyi
-        // (driver_id boş ola bilər: sürücüsüz satış), − zavoda/doluma göndərilən. Məhsulsuz adjust (empties: true) — boş bidonun sayım düzəlişi
+        // (driver_id boş ola bilər: sürücüsüz satış), − zavoda/doluma göndərilən. Məhsulsuz adjust (empties: true) — boş bidonun sayım düzəlişi.
+        // load — sürücünün satış üçün götürdüyü dolu bidon (−) və satılmayıb qaytardığı (+)
         "POST /api/stock" => {
             let (kind, qty, cu) = (text(at(b, "kind")), parse_int(at(b, "qty")).unwrap_or(0), at(b, "client_uuid"));
             need(!truthy(cu) || is_uuid(cu), "client_uuid səhvdir")?;
-            need(qty != 0 && qty.abs() < 100000 && (qty > 0 || kind == "adjust" || (kind == "empties" && !truthy(at(b, "driver_id")))), "Say səhvdir")?;
+            need(qty != 0 && qty.abs() < 100000 && (qty > 0 || kind == "adjust" || kind == "load" || (kind == "empties" && !truthy(at(b, "driver_id")))), "Say səhvdir")?;
             let (product, driver) = match kind.as_str() {
                 "in" | "adjust" => {
                     if kind == "adjust" && !is_admin(u) { return err(403, "Düzəlişi yalnız boss və super admin edir"); }
                     if kind == "adjust" && truthy(at(b, "empties")) { (None, None) } else {
                     need(db.row("SELECT 1 AS x FROM products WHERE id = $1::int", p![num(at(b, "product_id"))]).await?.is_some(), "Məhsul seçilməyib")?;
                     (Some(fmt(num(at(b, "product_id")))), None) }
+                }
+                "load" => {
+                    let drv = at(b, "driver_id");
+                    need(is_uuid(drv) && db.row("SELECT 1 AS x FROM staff WHERE id = $1::uuid", p![s(drv)]).await?.is_some(), "Sürücü seçilməyib")?;
+                    need(db.row("SELECT 1 AS x FROM products WHERE id = $1::int", p![num(at(b, "product_id"))]).await?.is_some(), "Məhsul seçilməyib")?;
+                    (Some(fmt(num(at(b, "product_id")))), s(drv))
                 }
                 "empties" => {
                     let drv = at(b, "driver_id");

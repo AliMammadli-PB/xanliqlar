@@ -98,6 +98,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 ## Anbar (1.3.0)
 - **Anbardar** rolu (`warehouse`) yalnız Anbar bölməsini görür; boss və super admin də anbarı tam görür. İstənilən işçiyə "Anbar" icazəsi ayrıca verilə bilər.
 - **Mal qəbulu** qalığı artırır. **Satış tamamlananda** qalıq özü azalır; sifariş ləğv olunanda və ya silinəndə geri qayıdır. Qalıq hər məhsulun ilk qəbulundan sonrakı satışlara görə hesablanır, ona görə işə başlamazdan əvvəl anbardakı faktiki sayı "Mal qəbulu" kimi yazın.
+- **Sürücü su götürür** (1.7.12): anbardar sürücünü və götürdüyü dolu bidonun sayını yazır ("Satılmayanı qaytarır" — geri verdiyi). Cədvəl hər sürücü üçün götürdüyünü, satdığını və maşında qalanı göstərir. Götürmə yazılan sürücüdə anbar qalığı götürəndə azalır, satışda ikinci dəfə azalmır; götürmə yazılmayan sürücüdə əvvəlki kimi satışda. "Artıq satıb" — götürmənin bir hissəsi yazılmayıb. Bazada: `stock_moves.kind = 'load'`, `qty` anbara təsirdir (götürmə mənfi).
 - **Sayım düzəlişi** (məhsula toxunub faktiki qalığı yazmaq) və səhv hərəkətin silinməsi — yalnız boss/super admin.
 - **Boş bidon qəbulu:** anbardar sürücünün təhvil verdiyi sayı yazır. Cədvəl hər sürücü üçün müştərilərdən götürdüyünü (çatdırmada yazılan "qaytarılan bidon"), anbara verdiyini göstərir (bu gün / 7 gün / 30 gün). Sağdakı rəqəm bütün dövr üzrə hələ təhvil verilməmiş bidondur (1.6.0). "Sürücüsüz satışlar" sətri sürücü təyin edilməmiş satışların bidonlarıdır.
 - **Boş bidon göndər** (1.6.0): doluma və ya zavoda gedən boş bidon anbar qalığından çıxılır; qalıqdan çox göndərmək olmur. Boss "Qalıq" siyahısında boş bidonun sayını da düzəldə bilir.
@@ -134,7 +135,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 
 ## Yeni satış, xərc şablonu, bidon hesabı (1.6.0)
 - Yeni satış bir ekrandadır. Müştəri xanasına yazılan ad siyahıdan seçilməsə yeni müştəri yaranır; eyni telefon varsa mövcud müştəri təklif olunur.
-- Dəyişdirilən ünvan yalnız həmin satışa yazılır (`orders.address`). Telefon, bidon sayı və kartda boş olan ünvan müştərinin kartına düşür.
+- Satışda dəyişdirilən ünvan və xəritə keçidi (seçilmiş ünvan əlavədirsə, həmin əlavə ünvan), telefon və bidon sayı müştərinin kartına da düşür (1.7.12; `customers_edit` icazəsi olanda, yoxdursa yalnız satışa yazılır). Boşaldılmış ünvan xanası kartı silmir; ünvan mətni dəyişməyibsə boşaldılmış keçid də kartda qalır. Əvvəlki ünvan "Dəyişikliklər" jurnalındadır.
 - "İndi ödənilən məbləğ" satışı yazan adamın kassasına düşür (`payments.order_id`), sürücü yalnız qalanı alır. Satış ləğv ediləndə və ya silinəndə bu ödəniş də silinir.
 - Xərc şablonları `expense_templates` cədvəlindədir, hamı üçün ortaqdır; silmək — yaradan adam və ya boss.
 - Müştərinin bidonu = əvvəlki + satılan − qaytarılan (0-dan aşağı düşmür). Faktiki dəyişmə `orders.bidon_delta`-da saxlanır və ləğvdə eynisi geri alınır. Çatdırma `updated_at`-i də yeniləyir ki, köhnə açıq kart bidon sayının üstünə yazmasın.

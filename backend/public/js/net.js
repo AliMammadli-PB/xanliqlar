@@ -209,7 +209,7 @@ function applyLocal(op) {
     op.label = 'Müştəri dəyişikliyi · ' + b.name;
     if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, ...(b.addresses ? { addresses: b.addresses } : {}), note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0, ...('repeat_days' in b ? { repeat_days: +b.repeat_days || null, repeat_qty: +b.repeat_qty || null } : {}) });
   } else if (op.method === 'POST' && op.path === 'stock') {
-    op.label = `Anbar · ${b.kind === 'in' ? 'mal qəbulu' : b.kind === 'adjust' ? 'sayım' : 'boş bidon'} · ${b.qty}`;
+    op.label = `Anbar · ${b.kind === 'in' ? 'mal qəbulu' : b.kind === 'adjust' ? 'sayım' : b.kind === 'load' ? `${S.boot.drivers.find(d => d.id === b.driver_id)?.name || 'sürücü'} ${b.qty < 0 ? 'götürdü' : 'qaytardı'}` : 'boş bidon'} · ${Math.abs(b.qty)}`;
   } else if ((m = /^orders\/(-?\d+)$/.exec(op.path)) && op.method === 'PUT') { // çatdırmadan əvvəl dəyişən say / ünvan
     const o = snap?.orders.find(x => x.id === +m[1]);
     op.label = `Sifariş dəyişikliyi · ${o?.customer_name || '#' + m[1]}`;

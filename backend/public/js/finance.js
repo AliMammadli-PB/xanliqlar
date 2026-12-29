@@ -155,25 +155,31 @@ views.stock = async (_, current) => {
   const r = await get('stock?days=' + SV.days, true);
   if (!current()) return;
   const admin = P().admin, total = r.products.reduce((s, p) => s + p.stock, 0);
-  const move = x => x.kind === 'empties'
+  const loads = r.loads || [], per = STOCK_DAYS.find(([d]) => d === SV.days)[1]; // loads internetsiz açılan köhnə nüsxədə yoxdur
+  const move = x => x.kind === 'load' ? [ic('truck', 'sm'), `${x.driver} ${x.qty < 0 ? 'götürdü' : 'qaytardı'} — ${x.product}`, (x.qty > 0 ? '+' : '−') + Math.abs(x.qty)] : x.kind === 'empties'
     ? [ic('rotate', 'sm'), x.qty < 0 ? 'Boş bidon göndərildi' : `Boş bidon — ${x.driver || 'sürücüsüz'}`, (x.qty > 0 ? '+' : '−') + Math.abs(x.qty)]
     : [ic(x.kind === 'in' ? 'box' : 'edit', 'sm'), `${x.kind === 'in' ? 'Mal qəbulu' : 'Sayım düzəlişi'} — ${x.product || 'Boş bidon'}`, (x.qty > 0 ? '+' : '−') + Math.abs(x.qty)];
   page({
     title: 'Anbar',
     body: `${hero('Anbarda satışa hazır', `${num(total)}<small>ədəd</small>`, { stats: [['Anbardakı boş bidon', r.empties], ['Müştərilərdə', r.at_customers], ['Sürücülərdə', r.drivers.reduce((s, d) => s + Math.max(0, d.left), 0)]] })}
-      <div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="recv">${ic('plus', 'sm')}Mal qəbulu</button><button class="btn ghost sm" data-act="emp">${ic('rotate', 'sm')}Boş bidon qəbulu</button><button class="btn ghost sm" data-act="out">${ic('truck', 'sm')}Boş bidon göndər</button></div>
+      <div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="load">${ic('truck', 'sm')}Sürücü su götürür</button><button class="btn ghost sm" data-act="recv">${ic('plus', 'sm')}Mal qəbulu</button><button class="btn ghost sm" data-act="emp">${ic('rotate', 'sm')}Boş bidon qəbulu</button><button class="btn ghost sm" data-act="out">${ic('truck', 'sm')}Boş bidon göndər</button></div>
       <div class="sec"><h2>Qalıq</h2></div>
-      <div class="card list">${r.products.map(p => lrow(ic('drop', 'sm'), p.name, p.tracked ? 'Satış tamamlananda azalır' : 'Hələ qəbul yazılmayıb', `<span class="rt num">${p.stock} ədəd</span>`, admin ? 'adjust' : '', p.id)).join('')}${lrow(ic('rotate', 'sm'), 'Boş bidon', 'Sürücülər təhvil verəndə artır, doluma göndəriləndə azalır', `<span class="rt num">${r.empties} ədəd</span>`, admin ? 'adjemp' : '', '')}</div>
+      <div class="card list">${r.products.map(p => lrow(ic('drop', 'sm'), p.name, p.tracked ? 'Sürücü götürəndə azalır (yazılmayıbsa, satışda)' : 'Hələ qəbul yazılmayıb', `<span class="rt num">${p.stock} ədəd</span>`, admin ? 'adjust' : '', p.id)).join('')}${lrow(ic('rotate', 'sm'), 'Boş bidon', 'Sürücülər təhvil verəndə artır, doluma göndəriləndə azalır', `<span class="rt num">${r.empties} ədəd</span>`, admin ? 'adjemp' : '', '')}</div>
       ${admin ? '<p class="hint">Sayım fərqi varsa məhsula toxunub faktiki qalığı yazın.</p>' : ''}
-      <div class="sec"><h2>Sürücülərin boş bidonları</h2></div>
+      <div class="sec"><h2>Sürücülərin götürdüyü su</h2></div>
       <div class="chips" style="margin-top:0">${STOCK_DAYS.map(([d, l]) => `<span class="chip ${SV.days === d ? 'on' : ''}" data-act="days" data-arg="${d}">${l}</span>`).join('')}</div>
+      <div class="card list">${loads.map(d => lrow(ic('truck', 'sm'), d.name, `Götürüb ${d.taken} · satıb ${d.sold}`,
+        `<span class="rt num">${d.van == null ? 'qeyd yoxdur' : d.van < 0 ? `${-d.van} artıq satıb` : `maşında ${d.van}`}</span>`, 'loadd', d.id, d.van >= 0 && d.van != null ? 'on' : '')).join('') || empty('truck', 'Sürücü yoxdur')}</div>
+      ${loads.some(d => d.van < 0) ? '<p class="hint">«Artıq satıb» — sürücünün götürdüyü suyun bir hissəsi yazılmayıb.</p>' : ''}
+      <div class="sec"><h2>Sürücülərin boş bidonları · ${per}</h2></div>
       <div class="card list">${r.drivers.map(d => { return lrow(ic('truck', 'sm'), d.name, `Müştəridən götürüb ${d.collected} · anbara verib ${d.handed}`,
         `<span class="rt num">${d.left > 0 ? `${d.left} təhvil verməyib` : d.left < 0 ? `${-d.left} artıq` : 'tam'}</span>`, 'empd', d.id ?? '', d.left ? '' : 'on'); }).join('') || empty('truck', 'Sürücü yoxdur')}</div>
       <div class="sec"><h2>Hərəkətlər</h2></div>
       <div class="card list">${r.moves.map(x => { const [i, t, q] = move(x); return lrow(i, t, `${x.note ? x.note + ' · ' : ''}${x.staff || ''} · ${tlabel(x.created_at)}`, `<span class="rt num">${q}</span>`, admin ? 'del' : '', x.id); }).join('')
-        || empty('box', 'Anbar hərəkəti yoxdur', 'Mal qəbulu və boş bidon təhvilləri burada sıralanacaq.')}</div>
+        || empty('box', 'Anbar hərəkəti yoxdur', 'Mal qəbulu, sürücülərin götürdüyü su və boş bidon təhvilləri burada sıralanacaq.')}</div>
       ${admin && r.moves.length ? '<p class="hint">Səhv yazılmış hərəkəti silmək üçün ona toxunun.</p>' : ''}`,
     a: {
+      load: () => go('stockForm', { kind: 'load', products: r.products }), loadd: id => go('stockForm', { kind: 'load', products: r.products, driver: id }),
       recv: () => go('stockForm', { kind: 'in', products: r.products }),
       emp: () => go('stockForm', { kind: 'empties' }), empd: id => go('stockForm', { kind: 'empties', driver: id }),
       out: () => go('stockForm', { kind: 'empties', out: true, have: r.empties }), adjemp: () => go('stockForm', { kind: 'adjust', empties: true, have: r.empties }),
@@ -185,24 +191,28 @@ views.stock = async (_, current) => {
 };
 views.stockForm = X => {
   X.uuid = X.uuid ?? uuid();
-  const emp = X.kind === 'empties', adj = X.kind === 'adjust', cur = () => X.empties ? X.have : X.products.find(p => p.id === +val('sprod'))?.stock ?? 0;
+  const emp = X.kind === 'empties', adj = X.kind === 'adjust', load = X.kind === 'load', cur = () => X.empties ? X.have : X.products.find(p => p.id === +val('sprod'))?.stock ?? 0;
   page({
-    title: X.out ? 'Boş bidon göndər' : emp ? 'Boş bidon qəbulu' : adj ? 'Sayım düzəlişi' : 'Mal qəbulu',
-    body: `<h2 class="group">${X.out ? `Doluma və ya zavoda gedən (anbarda ${X.have} ədəd var)` : emp ? 'Sürücü anbara təhvil verir' : adj ? 'Anbarda faktiki sayılan' : 'Anbara daxil olan mal'}</h2>
+    title: load ? 'Sürücünün götürdüyü su' : X.out ? 'Boş bidon göndər' : emp ? 'Boş bidon qəbulu' : adj ? 'Sayım düzəlişi' : 'Mal qəbulu',
+    body: `${load ? `<div class="seg">${[[0, 'Götürür'], [1, 'Satılmayanı qaytarır']].map(([k, l]) => `<button type="button" class="chip ${+!!X.ret === k ? 'on' : ''}" data-act="ret" data-arg="${k}" aria-pressed="${+!!X.ret === k}">${l}</button>`).join('')}</div>
+      ${field('truck', 'Sürücü', sel('sdrv', S.boot.drivers, X.driver, 'Seçin'), chev)}` : ''}
+      <h2 class="group">${load ? (X.ret ? 'Maşından anbara qayıdan dolu bidon' : 'Satış üçün anbardan çıxan dolu bidon') : X.out ? `Doluma və ya zavoda gedən (anbarda ${X.have} ədəd var)` : emp ? 'Sürücü anbara təhvil verir' : adj ? 'Anbarda faktiki sayılan' : 'Anbara daxil olan mal'}</h2>
       ${X.out || X.empties ? '' : emp ? field('truck', 'Sürücü', sel('sdrv', S.boot.drivers, X.driver, 'Sürücüsüz (müştəri özü gətirib)'), chev)
         : field('drop', 'Məhsul', sel('sprod', X.products, X.product ?? X.products[0]?.id), chev)}
-      ${field('box', emp ? 'Boş bidon sayı' : adj ? 'Faktiki qalıq (ədəd)' : 'Say (ədəd)', inp('sqty', '', 'type="number" inputmode="numeric" min="0" step="1"'))}
-      ${field('note', 'Qeyd', inp('snote', '', 'placeholder="İstəyə görə"'))}
+      ${field('box', emp ? 'Boş bidon sayı' : adj ? 'Faktiki qalıq (ədəd)' : 'Say (ədəd)', inp('sqty', X.n ?? '', 'type="number" inputmode="numeric" min="0" step="1"'))}
+      ${field('note', 'Qeyd', inp('snote', X.note ?? '', 'placeholder="İstəyə görə"'))}
       ${adj ? '<p class="hint">Sistemdəki qalıqla fərq düzəliş kimi yazılır.</p>' : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
     a: {
+      ret: v => { Object.assign(X, { ret: +v, driver: val('sdrv'), product: +val('sprod'), n: val('sqty'), note: val('snote') }); render(); },
       save: (_, el) => busy(el, async () => {
         const n = parseInt(val('sqty'), 10);
+        if (load && !val('sdrv')) return toast('Sürücünü seçin');
         if (!(n >= 0) || (!adj && !n)) return toast('Sayı daxil edin');
         if (X.out && n > X.have) return toast(`Anbarda ${X.have} boş bidon var`);
-        const qty = adj ? n - cur() : X.out ? -n : n;
+        const qty = adj ? n - cur() : X.out || (load && !X.ret) ? -n : n;
         if (!qty) return toast('Qalıq onsuz da belədir');
-        const r = await send('POST', 'stock', { client_uuid: X.uuid, kind: X.kind, qty, note: val('snote'), ...(X.empties ? { empties: true } : X.out ? {} : emp ? { driver_id: val('sdrv') || null } : { product_id: +val('sprod') }) }, true);
+        const r = await send('POST', 'stock', { client_uuid: X.uuid, kind: X.kind, qty, note: val('snote'), ...(X.empties ? { empties: true } : X.out ? {} : emp ? { driver_id: val('sdrv') || null } : { product_id: +val('sprod'), ...(load ? { driver_id: val('sdrv') } : {}) }) }, true);
         haptic(1); if (!r.queued) toast('Yazıldı'); back();
       }),
     },

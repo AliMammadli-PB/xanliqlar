@@ -162,5 +162,19 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
     assert.equal((await ok(admin, 'GET', `orders/${po.id}`)).returned, took); assert.equal((await ok(admin, 'GET', `customers/${pc.id}`)).canister_count, 0);
     await ok(admin, 'PUT', `orders/${po.id}`, { status: 'cancelled' }); assert.equal((await ok(admin, 'GET', `customers/${pc.id}`)).canister_count, had);
   }
+  // Anbar: sürücünün götürdüyü su qalıqdan götürəndə çıxır, satılanda ikinci dəfə çıxmır; qaytarma geri əlavə edir; yazılmayan götürmə satışda çıxır
+  const wh = async () => { const r = await ok(admin, 'GET', 'stock?days=0'), l = r.loads.find(x => x.id === drv.id); return [r.products.find(x => x.id === prod.id).stock, l.taken, l.sold, l.van]; };
+  await ok(admin, 'POST', 'stock', { kind: 'in', product_id: prod.id, qty: 100 });
+  const [s0, , sold0, van0] = await wh(); assert.equal(van0, null, 'götürmə yazılmayıb');
+  const load = qty => call(admin, 'POST', 'stock', { kind: 'load', product_id: prod.id, driver_id: drv.id, qty });
+  assert.equal((await call(admin, 'POST', 'stock', { kind: 'load', product_id: prod.id, qty: -5 })).status, 400, 'sürücüsüz götürmə olmaz');
+  assert.equal((await load(0)).status, 400); assert.equal((await call(seller, 'POST', 'stock', { kind: 'load', product_id: prod.id, driver_id: drv.id, qty: -5 })).status, 403);
+  await load(-(sold0 + 40)); assert.deepEqual(await wh(), [s0 - 40, sold0 + 40, sold0, 40]);
+  const lc = await ok(admin, 'POST', 'customers', { name: 'Anbar Test', phone: '0557770099', address: 'Sınaq 2' });
+  const sell = async qty => { const o = await ok(admin, 'POST', 'orders', { customer_id: lc.id, plan_date: today, driver_id: drv.id, items: [{ product_id: prod.id, qty }] }); await ok(admin, 'POST', `orders/${o.id}/complete`, { paid: 0, returned: 0 }); return o.id; };
+  const so = await sell(30); assert.deepEqual(await wh(), [s0 - 40, sold0 + 40, sold0 + 30, 10], 'satış qalığı ikinci dəfə azaltmır');
+  await load(4); assert.deepEqual(await wh(), [s0 - 36, sold0 + 36, sold0 + 30, 6], 'qaytarma');
+  await sell(10); assert.deepEqual(await wh(), [s0 - 40, sold0 + 36, sold0 + 40, -4], 'yazılmamış 4 ədəd satışda çıxır');
+  await ok(admin, 'PUT', `orders/${so}`, { status: 'cancelled' }); assert.deepEqual(await wh(), [s0 - 36, sold0 + 36, sold0 + 10, 26], 'ləğv');
   console.log('BÜTÜN YOXLAMALAR KEÇDİ');
 })().catch(e => { console.error('XƏTA:', e.message); process.exit(1); });
