@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS payments (
   paid_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS payments_customer ON payments (customer_id);
+CREATE INDEX IF NOT EXISTS payments_order ON payments (order_id); -- geniş tarix aralığında hər sifarişin ödənişi
 CREATE INDEX IF NOT EXISTS payments_staff ON payments (collected_by, paid_at);
 
 -- Xərclər. category='təhvil' = sürücünün şirkət kassasına pul təhvili (xərc hesabatına düşmür).

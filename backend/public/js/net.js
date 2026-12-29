@@ -85,12 +85,13 @@ function localGet(path) {
   const snap = kv.get('snap');
   if (!snap || !S.boot) return null;
   const [p, query] = path.split('?'), qs = new URLSearchParams(query || ''), seg = p.split('/');
+  const s = lower(qs.get('q')).trim(), sd = /^[\d\s+()-]{3,}$/.test(s) ? intl(s).replace(/^994(?=\d{7})/, '') : s, hasPhone = x => lower(x.phone).replace(/\s/g, '').includes(sd);
   const scope = +qs.get('zone') ? [+qs.get('zone')] : null; // sürücünün nüsxəsində onsuz da yalnız öz müştəriləri var
   if (p === 'customers') {
-    const s = lower(qs.get('q')).trim(), sd = /^[\d\s+()-]{3,}$/.test(s) ? intl(s).replace(/^994(?=\d{7})/, '') : s, filter = qs.get('filter') || '', limit = Date.now() - snap.inactive_days * 864e5;
+    const filter = qs.get('filter') || '', limit = Date.now() - snap.inactive_days * 864e5;
     const inactive = c => !c.last_order_at || new Date(c.last_order_at) < limit;
     const zoned = snap.customers.filter(c => !scope || scope.includes(c.zone_id));
-    const rows = zoned.filter(c => (!s || lower(c.name).includes(s) || lower(c.phone).replace(/\s/g, '').includes(sd) || String(c.id) === s)
+    const rows = zoned.filter(c => (!s || lower(c.name).includes(s) || hasPhone(c) || String(c.id) === s)
       && (filter !== 'incomplete' || !c.phone || !c.address || !c.zone_id || !c.address_url) && (filter !== 'debt' || c.debt > 0) && (filter !== 'paid' || c.debt <= 0) && (filter !== 'inactive' || inactive(c)));
     rows.sort(filter === 'debt' ? (a, b) => b.debt - a.debt : (a, b) => a.name.localeCompare(b.name, 'az'));
     const off = +qs.get('offset') || 0;
@@ -107,7 +108,9 @@ function localGet(path) {
   }
   if (p === 'orders') {
     const from = qs.get('from'), to = qs.get('to') || from, driver = qs.get('driver');
-    return snap.orders.filter(o => o.plan_date >= from && o.plan_date <= to && (!driver || o.driver_id === driver) && (!+qs.get('zone') || o.zone_id === +qs.get('zone')));
+    const rows = snap.orders.filter(o => (from ? o.plan_date >= from && o.plan_date <= to : s) && (!driver || o.driver_id === driver) && (!+qs.get('zone') || o.zone_id === +qs.get('zone'))
+      && (!s || lower(o.customer_name).includes(s) || (s.replace(/\D/g, '').length >= 5 && hasPhone(o)) || lower(o.address).includes(s) || String(o.id) === s || String(o.customer_id) === s));
+    return s ? rows.sort((a, b) => b.plan_date.localeCompare(a.plan_date)) : rows;
   }
   if (seg[0] === 'orders' && seg[1]) return snap.orders.find(o => o.id === +seg[1]) || null;
   if (p === 'debts') {
@@ -173,7 +176,7 @@ function applyLocal(op) {
     op.tmp = String(tempId());
     const items = b.items.map(i => { const p = S.boot.products.find(x => x.id === i.product_id); return { product_id: p.id, name: p.name, qty: i.qty, unit_price: +(i.unit_price ?? c.prices?.[p.id] ?? p.price), is_canister: p.is_canister }; });
     const driverId = b.driver_id || (U().role === 'driver' ? U().id : null);
-    snap.orders.push({ id: +op.tmp, customer_id: c.id, driver_id: driverId, zone_id: b.zone_id ? +b.zone_id : c.zone_id, plan_date: b.plan_date, status: 'pending',
+    snap.orders.push({ id: +op.tmp, customer_id: c.id, driver_id: driverId, zone_id: +b.zone_id || c.addresses?.[b.address_n - 1]?.zone_id || c.zone_id, plan_date: b.plan_date, status: 'pending',
       deposit: +b.deposit || 0, deposit_amount: (+b.deposit || 0) * (+S.boot.settings.canister_price || 15), total_amount: round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0) + (+b.deposit || 0) * (+S.boot.settings.canister_price || 15)), note: b.note || null, completed_at: null, customer_name: c.name, phone: c.phone,
       address: b.address || (b.address_n ? c.addresses?.[b.address_n - 1]?.address : c.address), address_url: b.address ? b.address_url : b.address_n ? c.addresses?.[b.address_n - 1]?.address_url : c.address_url, canister_count: c.canister_count, debt: c.debt,
       driver_name: S.boot.drivers.find(d => d.id === driverId)?.name || (driverId === U().id ? U().name : null), items, paid: +b.paid || 0, pickup: !!b.pickup, local: true });
@@ -277,6 +280,7 @@ const LIVE = new Set(['dash', 'orders', 'customers', 'customer', 'debts', 'cash'
 function liveRefresh() {
   if (!S.token || !S.boot || document.hidden || !LIVE.has(currentView().name)) return;
   clearTimeout(liveRefresh.t);
+  if (currentView().name === 'orders' && OV.from && OV.len > 500) return; // geniş aralıq hər dəyişiklikdə yenidən yüklənmir; açanda və geri qayıdanda təzələnir
   if (document.activeElement?.id === 'cq') { const v = renderVersion; return void loadCustomers(false, () => v === renderVersion).catch(() => {}); } // axtarış açıqdır → yalnız siyahı
   if (document.querySelector('dialog[open]') || document.activeElement?.matches('input, select, textarea')) { liveRefresh.t = setTimeout(liveRefresh, 3000); return; } // yazını pozma — sonra yenilə
   render();

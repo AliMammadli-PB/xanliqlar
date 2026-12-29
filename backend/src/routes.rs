@@ -562,17 +562,18 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
         "GET /api/orders" => {
             let q = c.q("q").trim().to_string();
-            if !q.is_empty() { // axtarış: bütün günlər üzrə ad, telefon, ünvan və ya sifariş nömrəsi, ən yenisi əvvəl
+            let from = c.q("from");
+            let to = Some(c.q("to")).filter(|t| !t.is_empty()).unwrap_or(from);
+            need((!q.is_empty() && from.is_empty()) || (is_date_s(from) && is_date_s(to)), "Tarix səhvdir")?;
+            if !q.is_empty() { // axtarış: bütün günlər (və ya seçilmiş aralıq) üzrə ad, telefon, ünvan və ya sifariş nömrəsi, ən yenisi əvvəl
                 let driver = if can(u, "orders") { None } else { uid };
                 return Ok(db.rows(&format!("{ORDER_SELECT} WHERE ($1::uuid IS NULL OR o.driver_id = $1::uuid)
                     AND (c.name ILIKE $2 OR ($3::text IS NOT NULL AND c.phone ILIKE $3) OR COALESCE(o.address, c.address) ILIKE $2 OR o.id::text = $4 OR c.id::text = $4)
-                    ORDER BY o.id::text = $4 DESC, c.id::text = $4 DESC, o.plan_date DESC, o.id DESC LIMIT 100"),
+                    AND ($5::date IS NULL OR o.plan_date BETWEEN $5::date AND $6::date)
+                    ORDER BY o.id::text = $4 DESC, c.id::text = $4 DESC, o.plan_date DESC, o.id DESC LIMIT 500"),
                     // qısa rəqəm (sifariş nömrəsi) telefonların içində axtarılmır; nömrə uyğunluğu əvvəldə
-                    p![driver, format!("%{q}%"), (q.chars().filter(char::is_ascii_digit).count() >= 5).then(|| phone_like(&q)), &q]).await?.into());
+                    p![driver, format!("%{q}%"), (q.chars().filter(char::is_ascii_digit).count() >= 5).then(|| phone_like(&q)), &q, Some(from).filter(|f| !f.is_empty()), Some(to).filter(|_| !from.is_empty())]).await?.into());
             }
-            let from = c.q("from");
-            let to = Some(c.q("to")).filter(|t| !t.is_empty()).unwrap_or(from);
-            need(is_date_s(from) && is_date_s(to), "Tarix səhvdir")?;
             let driver = if can(u, "orders") { Some(c.q("driver")).filter(|d| is_uuid_s(d)).map(String::from) } else { uid };
             let zone = num_s(c.q("zone"));
             db.rows(&format!("{ORDER_SELECT} WHERE o.plan_date BETWEEN $1::date AND $2::date AND ($3::uuid IS NULL OR o.driver_id = $3::uuid)
@@ -599,7 +600,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let paid = money_or0(at(b, "paid")); // satış yazılanda alınan pul; qalanı çatdıranda alınır
             need(paid >= 0.0 && (paid == 0.0 || !pickup), "Məbləğ səhvdir")?;
             if paid > 0.0 && !can(u, "payments") { return err(403, "Ödəniş yazmaq icazəniz yoxdur"); }
-            let Some(cust) = db.row("SELECT id, zone_id, addresses FROM customers WHERE id = $1::bigint AND active", p![num(at(b, "customer_id"))]).await? else { return err(400, "Müştəri tapılmadı"); };
+            let Some(cust) = db.row("SELECT id, zone_id, addresses, address, address_url FROM customers WHERE id = $1::bigint AND active", p![num(at(b, "customer_id"))]).await? else { return err(400, "Müştəri tapılmadı"); };
             // address_n: 0 — əsas ünvan, k — müştərinin k-cı əlavə ünvanı
             let n = parse_int(at(b, "address_n")).unwrap_or(0).max(0) as usize;
             let extra = if n > 0 { cust["addresses"].as_array().and_then(|a| a.get(n - 1)).cloned() } else { None };
@@ -612,7 +613,8 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 Some(json!({ "address": typed, "address_url": url, "zone_id": z }))
             };
             let own = n == 0 && extra.is_none();
-            let zone = if truthy(at(b, "zone_id")) { Some(num(at(b, "zone_id"))) } else { extra.as_ref().and_then(|x| x["zone_id"].as_f64()).or(cust["zone_id"].as_f64()) }.filter(|z| *z != 0.0);
+            let mut zone = if truthy(at(b, "zone_id")) { Some(num(at(b, "zone_id"))) } else { extra.as_ref().and_then(|x| x["zone_id"].as_f64()).or(cust["zone_id"].as_f64()) }.filter(|z| *z != 0.0);
+            if zone.is_none() && own { zone = detect_zone(db, &text(&cust["address"]), &text(&cust["address_url"])).await?.map(|z| z as f64); } // kartda zona yoxdur → ünvandan
             let plan = s(at(b, "plan_date"));
             let (mut driver, mut driver_name) = (None, Value::Null);
             if !can(u, "orders") { driver = uid.clone(); } // sürücü öz adına satış yaradır

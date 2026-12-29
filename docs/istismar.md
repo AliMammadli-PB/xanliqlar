@@ -106,7 +106,7 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 
 ## Müştərinin bir neçə ünvanı (1.4.0)
 - Müştəri bir qeyddir: əsas ünvan `customers.address` və s. sütunlarda, əlavə ünvanlar `customers.addresses` (jsonb: ünvan, keçid, zona; ən çox 10). Zona hər ünvandan avtomatik tapılır.
-- Sifariş yaradanda müştərinin ünvanları siyahı kimi çıxır, seçilən ünvan sifarişdə `orders.address/address_url` kimi donur (müştərinin ünvanı sonra dəyişsə də sifariş qalır). Seçim zonanı da dəyişir; sürücüyə həmin ünvan və Waze keçidi görünür.
+- Sifariş yaradanda müştərinin ünvanları siyahı kimi çıxır, seçilən ünvan sifarişdə `orders.address/address_url` kimi donur (müştərinin ünvanı sonra dəyişsə də sifariş qalır). Yeni satışda zona həmişə «Avtomatik» açılır (1.7.13): server seçilmiş ünvanın zonasını, kartda zona yoxdursa ünvandan tapılanı yazır; əl ilə seçilən zona həmin satışa yazılır (kartda zona yoxdursa, karta da). Sürücüyə həmin ünvan və Waze keçidi görünür.
 - Gözləyən sifarişin ünvanı və xəritə keçidi sifariş kartında dəyişir (1.6.2): yalnız həmin sifarişə yazılır, mətn dəyişibsə zona yenidən tapılır; müştərinin kartında keçid boşdursa ora da düşür.
 
 - **1.4.1:** sifarişi yalnız "Bütün sifarişlər" icazəsi olanlar (admin, satıcı) yaradır; sürücü öz sifarişini çatdırır, gününü və sayını dəyişir, amma yenisini yarada bilmir.
@@ -180,7 +180,8 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 
 ## 1.7.3
 - **Müştəridə bidon:** çatdırmada sürücü götürdüyü boşları yazanda ekranda «Müştəridə bidon: 4 → 6» görünür; çatdırma bağlananda say müştərinin kartına özü yazılır (əvvəlki + verilən dolu − götürülən boş). Müştəri siyahısında hər sətirdə bidon sayı, çatdırılmış sifarişdə «Müştəridə indi bidon».
-- **Satışda axtarış:** Sifarişlər ekranının yuxarısında axtarış — ad, telefon, ünvan, sifariş və ya müştəri nömrəsi, bütün günlər üzrə (ən çox 100, ən yenisi əvvəl). `GET /api/orders?q=`.
+- **Satışda axtarış:** Sifarişlər ekranının yuxarısında axtarış — ad, telefon, ünvan, sifariş və ya müştəri nömrəsi, bütün günlər üzrə (ən çox 500, ən yenisi əvvəl). Nəticə müştəri üzrə qruplaşır, hər alışın tarixi görünür (1.7.13); sürücü və zona süzgəci axtarışa təsir etmir. `GET /api/orders?q=&from=&to=`.
+- **Tarix aralığı** (1.7.13): axtarışın altındakı «Tarix aralığı» — iki tarix arasındakı bütün sifarişlər gün üzrə, cəmlər, sürücülər və status süzgəci ilə. Axtarışla birlikdə də işləyir; × həftə görünüşünə qaytarır. İnternetsiz yalnız cihazdakı son 14 gün.
 - **Tək palitra:** tünd tema və tema seçimi silindi; tətbiq hər telefonda və sayt panelində eyni açıq fondadır (#f6f4ef). Sayt panelinin admin.css-i də bu palitraya keçdi.
 
 ## 1.7.4

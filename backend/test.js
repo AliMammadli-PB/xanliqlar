@@ -176,5 +176,18 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
   await load(4); assert.deepEqual(await wh(), [s0 - 36, sold0 + 36, sold0 + 30, 6], 'qaytarma');
   await sell(10); assert.deepEqual(await wh(), [s0 - 40, sold0 + 36, sold0 + 40, -4], 'yazılmamış 4 ədəd satışda çıxır');
   await ok(admin, 'PUT', `orders/${so}`, { status: 'cancelled' }); assert.deepEqual(await wh(), [s0 - 36, sold0 + 36, sold0 + 10, 26], 'ləğv');
+  // Tarixçə: ad və ya telefonla bütün alışlar (ən yenisi əvvəl), tarix aralığı ilə daralır; tək aralıq da işləyir
+  const hc = await ok(admin, 'POST', 'customers', { name: 'Tarixçə Alıcı', phone: '0557770123', address: 'Nərimanov, Sınaq 3' });
+  const days = ['2025-02-03', '2025-11-20', today];
+  for (const plan_date of days) await ok(admin, 'POST', 'orders', { customer_id: hc.id, plan_date, items: [{ product_id: prod.id, qty: 1 }] });
+  const hist = async q => (await ok(admin, 'GET', 'orders?' + q)).filter(o => o.customer_id === hc.id).map(o => o.plan_date);
+  assert.deepEqual(await hist('q=' + encodeURIComponent('tarixçə alıcı')), [...days].reverse()); assert.deepEqual(await hist('q=0557770123&from=&to='), [...days].reverse());
+  assert.deepEqual(await hist('q=0557770123&from=2025-02-01&to=2025-11-20'), ['2025-11-20', '2025-02-03']); assert.deepEqual(await hist('from=2025-01-01&to=2025-12-01'), days.slice(0, 2));
+  for (const bad of ['q=Tar&from=xx&to=2025-01-01', 'q=Tar&from=2025-01-01&to=xx', 'from=&to=']) assert.equal((await call(admin, 'GET', 'orders?' + bad)).status, 400, bad);
+  assert((await ok(driver, 'GET', 'orders?q=a&from=2025-01-01&to=2099-01-01')).every(o => o.driver_id === drv.id), 'sürücü tarixçədə də yalnız öz sifarişlərini görür');
+  // Avtomatik zona: satışda zona göndərilməyəndə kartdakı zona, əlavə ünvanda onun zonası götürülür
+  const az = await ok(admin, 'POST', 'customers', { name: 'Avto Zona', phone: '0557770124', address: 'Nərimanov, Sınaq 4', addresses: [{ address: 'Yasamal, Sınaq 5' }] });
+  const zoneOf = async x => (await ok(admin, 'GET', 'orders/' + (await ok(admin, 'POST', 'orders', { customer_id: az.id, plan_date: today, zone_id: null, items: [{ product_id: prod.id, qty: 1 }], ...x })).id)).zone_id;
+  assert.equal(await zoneOf({}), zone.id); assert.equal(await zoneOf({ address_n: 1 }), boot.zones.find(z => z.name === 'Yasamal').id);
   console.log('BÜTÜN YOXLAMALAR KEÇDİ');
 })().catch(e => { console.error('XƏTA:', e.message); process.exit(1); });
