@@ -96,7 +96,7 @@ views.dayend = async (_, current) => {
   if (!current()) return;
   const card = r => `<div class="card" style="margin-bottom:10px"><div class="kv" style="margin-bottom:6px"><b>${esc(r.name)}</b><span>${ROLE[r.role] || ''}</span></div>
     ${[['Çatdırılan sifariş', r.delivered], ['Verilən dolu bidon', r.full_out], ['Götürülən boş bidon', r.empties_in], ['Anbara verilən boş bidon', r.empties_handed],
-       ['Nağd yığılan', m(r.cash)], ['Köçürmə', m(r.transfer)], ['Xərc', m(r.spent)], ['Şirkətə təhvil', m(r.handed)], ['Gözləyən sifariş', r.pending]]
+       ['Nağd gəlir', m(r.cash)], ['Köçürmə', m(r.transfer)], ['Xərc', m(r.spent)], ['Şirkətə təhvil', m(r.handed)], ['Gözləyən sifariş', r.pending]]
       .map(([k, v]) => `<div class="line"><span class="k">${k}</span><span class="v num">${v}</span></div>`).join('')}
     <div class="total"><span class="k">Cibdə qalan (ümumi)</span><span class="v num">${m(r.balance)}</span></div>
     ${r.empties_in - r.empties_handed > 0 ? `<p class="hint" style="margin:6px 0 0">${r.empties_in - r.empties_handed} boş bidon anbara verilməyib.</p>` : ''}</div>`;

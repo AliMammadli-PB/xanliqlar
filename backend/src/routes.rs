@@ -405,6 +405,27 @@ fn panel_user(st: &Value) -> Option<Value> {
     Some(json!({ "id": st["id"], "name": st["name"], "email": st["login"], "role": role, "stamp": sha(&text(&st["pass_hash"]))[..16] }))
 }
 
+/// Hesabatın dövrü. `a`/`b` — Bakı vaxtı ilə başlanğıc (daxil) və son (daxil deyil). Mətnə yalnız oxunub yenidən yazılmış tarix və saat düşür.
+struct ReportSpan { from: chrono::NaiveDate, to: chrono::NaiveDate, a: String, b: String, timed: bool, asked: bool }
+fn report_span(c: &Ctx) -> R<ReportSpan> {
+    let date = |k: &str| chrono::NaiveDate::parse_from_str(c.q(k), "%Y-%m-%d").ok().filter(|_| is_date_s(c.q(k)));
+    let time = |k: &str| match c.q(k) { "" => Some(None), t => chrono::NaiveTime::parse_from_str(t, "%H:%M").ok().map(Some) };
+    let asked = !c.q("from").is_empty();
+    let (from, to) = if asked {
+        match (date("from"), date(if c.q("to").is_empty() { "from" } else { "to" })) { (Some(x), Some(y)) => (x, y), _ => return err(400, "Tarix səhvdir") }
+    } else { // 1.7.14 və əvvəlki versiyalar: bu günlə bitən dövr
+        let to = chrono::NaiveDate::parse_from_str(&crate::db::today_baku(), "%Y-%m-%d").unwrap_or_default();
+        (to - chrono::Duration::days(match c.q("period") { "day" => 0, "month" => 29, "year" => 364, _ => 6 }), to)
+    };
+    let (Some(t1), Some(t2)) = (time("t1"), time("t2")) else { return err(400, "Saat səhvdir"); };
+    need((0..=3700).contains(&(to - from).num_days()), "Tarix aralığı səhvdir")?;
+    let a = from.and_time(t1.unwrap_or_default());
+    let b = match t2 { Some(t) => to.and_time(t), None => (to + chrono::Duration::days(1)).and_time(chrono::NaiveTime::default()) };
+    need(a < b, "Son vaxt başlanğıcdan sonra olmalıdır")?;
+    let lit = |t: chrono::NaiveDateTime| format!("TIMESTAMPTZ '{}'", t.format("%Y-%m-%d %H:%M"));
+    Ok(ReportSpan { from, to, a: lit(a), b: lit(b), timed: asked && (t1.is_some() || t2.is_some()), asked })
+}
+
 pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value> {
     let (u, b) = (&c.u, &c.body);
     let uid = s(&u["id"]);
@@ -951,38 +972,46 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             merge(sum, vec![("week", week.into()), ("drivers", drivers.into())])
         }
         "GET /api/reports" => {
-            let days = match c.q("period") { "day" => 0, "week" => 6, "month" => 29, "year" => 364, _ => 6 };
-            let range = format!("o.status = 'completed' AND o.plan_date BETWEEN current_date - {days} AND current_date");
+            let p = report_span(c)?;
+            let ReportSpan { from, to, a, b, timed, .. } = &p;
+            // Saat seçiləndə satış çatdırıldığı vaxta, saatsız — planlandığı günə görə (əvvəlki kimi)
+            let day = if *timed { "o.completed_at::date" } else { "o.plan_date" };
+            let range = if *timed { format!("o.status = 'completed' AND o.completed_at >= {a} AND o.completed_at < {b}") }
+                else { format!("o.status = 'completed' AND o.plan_date BETWEEN DATE '{from}' AND DATE '{to}'") };
             if c.q("format") == "csv" {
                 let rows = db.rows(&format!(
                     "SELECT o.id, o.plan_date, c.name, c.phone, COALESCE(s.name, '') AS driver, COALESCE(z.name, '') AS zone, o.total_amount
                      FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN staff s ON s.id = o.driver_id LEFT JOIN zones z ON z.id = o.zone_id
                      WHERE {range} ORDER BY o.plan_date, o.id"), p![]).await?;
                 let line = |r: &Value| r.as_object().map(|o| o.values().map(|v| format!("\"{}\"", s(v).unwrap_or_default().replace('"', "\"\""))).collect::<Vec<_>>().join(";")).unwrap_or_default();
-                let mut lines = vec!["Sifariş;Tarix;Müştəri;Telefon;Sürücü;Zona;Məbləğ".to_string()];
+                let mut lines = vec!["Satış №;Tarix;Müştəri;Telefon;Sürücü;Zona;Məbləğ".to_string()];
                 lines.extend(rows.iter().map(line));
                 return Ok(json!({ "csv": format!("\u{feff}{}", lines.join("\r\n")) }));
             }
             let sum = db.row(&format!(
                 "SELECT (SELECT COALESCE(sum(total_amount), 0) FROM orders o WHERE {range}) AS sales,
                    (SELECT count(*)::int FROM orders o WHERE {range}) AS orders,
-                   (SELECT COALESCE(sum(amount), 0) FROM payments WHERE paid_at::date >= current_date - {days}) AS collected,
-                   (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE spent_at::date >= current_date - {days} AND category <> 'təhvil') AS expenses,
-                   (SELECT count(*)::int FROM customers WHERE created_at::date >= current_date - {days} AND merged_into IS NULL) AS new_customers,
+                   (SELECT COALESCE(sum(amount), 0) FROM payments WHERE paid_at >= {a} AND paid_at < {b}) AS collected,
+                   (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE spent_at >= {a} AND spent_at < {b} AND category <> 'təhvil') AS expenses,
+                   (SELECT count(*)::int FROM customers WHERE created_at >= {a} AND created_at < {b} AND merged_into IS NULL) AS new_customers,
                    (SELECT count(DISTINCT customer_id)::int FROM orders o WHERE {range}) AS buyers"), p![]).await?;
             let by_staff = db.rows(&format!("SELECT COALESCE(s.name, 'Daimi sifariş / saytdan') AS name, count(*)::int AS orders, sum(o.total_amount) AS sales
                  FROM orders o LEFT JOIN staff s ON s.id = o.created_by WHERE {range} GROUP BY 1 ORDER BY 3 DESC"), p![]).await?;
+            // Uzun dövr aylar üzrə. Tarixsiz (köhnə versiyanın) sorğusunda qrafik əvvəlki kimi ən çox son 30 gündür
+            let by_month = p.asked && (*to - *from).num_days() > 62;
+            let start = if p.asked { *from } else { (*from).max(*to - chrono::Duration::days(29)) };
+            let unit = if by_month { "month" } else { "day" };
             let series = db.rows(&format!(
                 "SELECT d::date AS day, COALESCE(sum(o.total_amount), 0) AS sales
-                 FROM generate_series(current_date - {}, current_date, interval '1 day') d
-                 LEFT JOIN orders o ON o.plan_date = d::date AND o.status = 'completed' GROUP BY d ORDER BY d", days.min(29)), p![]).await?;
+                 FROM generate_series(date_trunc('{unit}', DATE '{start}'), DATE '{to}', interval '1 {unit}') d
+                 LEFT JOIN orders o ON date_trunc('{unit}', {day}) = d AND {range} GROUP BY d ORDER BY d"), p![]).await?;
             let by_driver = db.rows(&format!("SELECT COALESCE(s.name, 'Təyin edilməyib') AS name, count(*)::int AS orders, sum(o.total_amount) AS sales
                  FROM orders o LEFT JOIN staff s ON s.id = o.driver_id WHERE {range} GROUP BY 1 ORDER BY 3 DESC"), p![]).await?;
             let by_zone = db.rows(&format!("SELECT COALESCE(z.name, 'Zonasız') AS name, count(*)::int AS orders, sum(o.total_amount) AS sales
                  FROM orders o LEFT JOIN zones z ON z.id = o.zone_id WHERE {range} GROUP BY 1 ORDER BY 3 DESC"), p![]).await?;
             let by_product = db.rows(&format!("SELECT p.name, sum(i.qty)::int AS orders, sum(i.qty * i.unit_price) AS sales
                  FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id WHERE {range} GROUP BY 1 ORDER BY 3 DESC"), p![]).await?;
-            merge(sum, vec![("series", series.into()), ("byDriver", by_driver.into()), ("byZone", by_zone.into()), ("byProduct", by_product.into()), ("byStaff", by_staff.into())])
+            merge(sum, vec![("series", series.into()), ("by_month", by_month.into()), ("byDriver", by_driver.into()), ("byZone", by_zone.into()), ("byProduct", by_product.into()), ("byStaff", by_staff.into())])
         }
 
         // GPS

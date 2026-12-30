@@ -197,3 +197,5 @@ Provayder tərəfində firewall qoşulsa bu portlar açıq qalmalıdır.
 ## Müştəri köçürməsi
 `./xanliqlar-server --migrate-customers /var/www/xanliqlar/data/customers.json` — təkrar işlədilə bilər, yalnız yeni müştəriləri əlavə edir.
 13.12.2026: 3028 müştəri, borc cəmi 48 392.00 ₼ (mənbə ilə eyni). Sifariş/ödəniş tarixçəsi E-sistemdədir — rəsmi export gələndə köçürüləcək.
+- **Hesabat dövrü (1.7.15):** Gün (tarix və istəyə görə saatdan–saata), Həftə (seçilmiş günlə bitən 7 gün), Ay və İl (təqvim üzrə), Aralıq (tarix və saatdan tarix və saata). `GET /api/reports?from=&to=&t1=&t2=`; köhnə `period=` sorğusu əvvəlki kimi işləyir. Saat yazılanda satış `completed_at`, saatsız `plan_date` üzrə sayılır; gəlir `paid_at`, xərc `spent_at` üzrə. 62 gündən uzun dövrdə qrafik aylar üzrədir.
+- **Sayt panelinin menyusu (2026-12-30):** kənarda daim ikon zolağı (telefondakı ikonlar, `/app/art/r105/`), üstünə gələndə adlar açılır. «Bütün bölmələr» telefondakı «Daha çox» siyahısını, «+ İşçi» yeni işçi formasını açır.

@@ -80,7 +80,7 @@ views.cash = async (_, current) => {
   page({
     title: 'Kassa', sub: KV.staff ? esc(who || '') : '',
     body: `${P().admin ? `<div class="chips" style="margin-top:2px">${pickChip('kstaff', who, 'Mənim kassam', KV.staff)}</div>` : ''}
-      ${hero('Cibdə olan pul', `${num(r.balance)}<small>₼</small>`, { stats: [['Bu gün yığılan', '+' + m(r.collected_today), 'pos'], ['Bu gün xərc', '−' + m(r.spent_today)]] })}
+      ${hero('Cibdə olan pul', `${num(r.balance)}<small>₼</small>`, { stats: [['Bu günün gəliri', '+' + m(r.collected_today), 'pos'], ['Bu gün xərc', '−' + m(r.spent_today)]] })}
       ${KV.staff ? '' : `<div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="expense">${ic('plus', 'sm')}Xərc əlavə et</button><button class="btn ghost sm" data-act="hand">${ic('wallet', 'sm')}Təhvil ver</button></div>`}
       <div class="seg ktabs" style="margin-top:14px" role="tablist">${KTABS.map(([k, l]) => `<button type="button" role="tab" class="chip ${KV.tab === k ? 'on' : ''}" data-act="ktab" data-arg="${k}" aria-selected="${KV.tab === k}">${l}<small class="num">${sgn(sumOf(of(k)))}</small></button>`).join('')}</div>
       <div class="chips" style="margin:10px 0 0" aria-label="Dövr">${KPER.map(([k, l]) => `<button type="button" class="chip ${KV.days === k ? 'on' : ''}" data-act="days" data-arg="${k}" aria-pressed="${KV.days === k}">${l}</button>`).join('')}</div>

@@ -26,6 +26,7 @@ window.xanOpen = async ([tab, view, customer]) => {
     try { const c = await get('customers/' + customer); go('customer', +customer); go(view, c); } catch (e) { toast(e.message); }
     return;
   }
+  if (view === 'staffForm') return go(view, { role: 'seller', permissions: {}, active: true });
   try { go(view, view === 'customer' ? +customer : customer ? { customer: await get('customers/' + customer) } : {}); } catch (e) { toast(e.message); }
 };
 addEventListener('online', reconnect);
@@ -38,7 +39,7 @@ window.xanOnline = reconnect; // APK: şəbəkə qayıdanda qabıq çağırır (
 // 1.1.0+ APK-da interfeys paketin içindədir → işçi lazım deyil, köhnəsi silinir.
 if ('serviceWorker' in navigator) {
   if (Secure.native()) { navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {}); window.caches?.keys().then(ks => ks.forEach(k => caches.delete(k))).catch(() => {}); }
-  else navigator.serviceWorker.register('sw.js?v=1714').catch(() => {});
+  else navigator.serviceWorker.register('sw.js?v=1715').catch(() => {});
 }
 if (window.visualViewport && !CSS.supports('height', '100dvh')) {
   const viewport = window.visualViewport;

@@ -62,7 +62,7 @@ const filterActs = {
 const liveOnly = rows => rows.filter(o => ostatus(o) !== 'cancelled');
 const daySums = rows => {
   const live = liveOnly(rows), done = live.filter(o => ostatus(o) === 'completed').length;
-  return `<div class="daysum"><span>Çatdırılan</span><b class="num">${done} / ${live.length}</b><div class="progress"><i style="width:${live.length ? done / live.length * 100 : 0}%"></i></div><span>Yığılan</span><b class="num">${m(rows.reduce((s, o) => s + o.paid, 0))}</b></div>
+  return `<div class="daysum"><span>Çatdırılan</span><b class="num">${done} / ${live.length}</b><div class="progress"><i style="width:${live.length ? done / live.length * 100 : 0}%"></i></div><span>Gəlir</span><b class="num">${m(rows.reduce((s, o) => s + o.paid, 0))}</b></div>
       <div class="daysum" style="margin-top:4px"><span>Su</span><b class="num">${waterQty(live)} ədəd</b><i></i><span>Ünvan</span><b class="num">${addrCount(live)}</b></div>`;
 };
 // Tarixçə: axtarışda sifarişlər müştəri üzrə, tarix aralığında gün üzrə qruplaşır; ən yenisi əvvəl

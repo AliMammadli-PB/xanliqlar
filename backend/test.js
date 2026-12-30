@@ -200,5 +200,16 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
   const pm = await ok(admin, 'POST', 'customers', { name: 'İkinci Kart', phone: '0557770125, 0557770127', phone_names: { '0557770127': 'Rauf' } });
   await ok(admin, 'POST', `customers/${pn.id}/merge`, { from: pm.id }); assert.deepEqual(await names(), { 994557770126: 'Aygün Qonşu', 994557770127: 'Rauf' });
   await ok(admin, 'PUT', 'customers/' + pn.id, { ...base, phone: '0557770125', phone_names: {} }); assert.deepEqual(await names(), {});
+  // Hesabat: tarix və saat aralığı; köhnə versiyanın (period=) sorğusu işləyir
+  const rq = q => ok(admin, 'GET', 'reports?' + q), rc = await ok(admin, 'POST', 'customers', { name: 'Hesabat Alıcı', phone: '0557770130', address: 'Sınaq 7' });
+  for (const plan_date of ['2022-03-05', '2022-03-20', '2022-07-01']) { const { id } = await ok(admin, 'POST', 'orders', { customer_id: rc.id, plan_date, items: [{ product_id: prod.id, qty: 1, unit_price: 5 }] }); await ok(admin, 'POST', `orders/${id}/complete`, { paid: 5, method: 'cash', returned: 0 }); }
+  const mart = await rq('from=2022-03-01&to=2022-03-31'); assert.deepEqual([mart.orders, +mart.sales, mart.series.length, mart.by_month, +mart.series[4].sales, +mart.collected], [2, 10, 31, false, 5, 0]);
+  const il = await rq('from=2022-01-01&to=2022-12-31'); assert.deepEqual([il.orders, il.by_month, il.series.map(x => +x.sales)], [3, true, [0, 0, 10, 0, 0, 0, 5, 0, 0, 0, 0, 0]]);
+  // saatlı: bu gün çatdırılıb → keçmişdə planlansa da bu günün satışıdır
+  const all = await rq(`from=${today}&to=${today}&t1=00:00`), noTime = await rq(`from=${today}&to=${today}`), [hh, mm] = new Date(Date.now() + 144e5).toISOString().slice(11, 16).split(':').map(Number), cut = hh * 60 + mm - 30;
+  assert.equal(all.orders, (await rq(`from=${today}&to=${today}&t2=23:59`)).orders); assert(all.orders >= 3); assert.equal(all.collected, noTime.collected);
+  if (cut > 0) { const at = `${String(cut / 60 | 0).padStart(2, '0')}:${String(cut % 60).padStart(2, '0')}`; const [x, y] = [await rq(`from=${today}&to=${today}&t2=${at}`), await rq(`from=${today}&to=${today}&t1=${at}`)]; assert.equal(x.orders + y.orders, all.orders); assert.equal(+x.collected + +y.collected, +all.collected); assert(y.orders >= 3); }
+  for (const bad of ['from=2022-02-31&to=2022-03-01', "from=2022-03-01'&to=2022-03-02", 'from=2022-03-05&to=2022-03-01', 'from=2022-03-01&to=2022-03-01&t1=25:00', 'from=2022-03-01&to=2022-03-01&t1=18:00&t2=09:00']) assert.equal((await call(admin, 'GET', 'reports?' + bad)).status, 400, bad);
+  for (const [k, n] of [['day', 1], ['week', 7], ['month', 30], ['year', 30]]) assert.equal((await rq('period=' + k)).series.length, n, k);
   console.log('BÜTÜN YOXLAMALAR KEÇDİ');
 })().catch(e => { console.error('XƏTA:', e.message); process.exit(1); });
