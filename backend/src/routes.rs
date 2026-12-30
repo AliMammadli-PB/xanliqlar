@@ -20,7 +20,7 @@ const ROUTES: &[(&str, Perm)] = &[
     ("GET /api/customers", Any(&["customers"])), ("GET /api/customers/:id", Any(&["customers"])), ("POST /api/customers", Any(&["customers_edit"])),
     ("PUT /api/customers/:id", Any(&["customers_edit"])), ("DELETE /api/customers/:id", Any(&["customers_edit"])), ("GET /api/sync", Auth), ("GET /api/panel/customers", Panel), ("POST /api/panel/followups", Panel), ("POST /api/panel/session", Panel), ("POST /api/panel/login", Panel), ("GET /api/panel/staff/:id", Panel),
     ("GET /api/orders", OD), ("GET /api/orders/:id", OD), ("POST /api/orders", Any(&["orders"])), ("PUT /api/orders/:id", OD), ("DELETE /api/orders/:id", Any(&["orders"])), ("POST /api/orders/:id/complete", OD),
-    ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin), ("POST /api/expense-templates", Auth), ("DELETE /api/expense-templates/:id", Auth),
+    ("POST /api/payments", Any(&["payments"])), ("GET /api/debts", Any(&["debts"])), ("GET /api/cash", Auth), ("POST /api/expenses", Auth), ("PUT /api/expenses/:id", Admin), ("GET /api/stock", Any(&["stock"])), ("POST /api/stock", Any(&["stock"])), ("DELETE /api/stock/:id", Admin), ("DELETE /api/expenses/:id", Admin), ("GET /api/expenses/:id/photo", Auth), ("GET /api/receipts", Admin), ("POST /api/expense-templates", Auth), ("DELETE /api/expense-templates/:id", Auth),
     ("GET /api/site/customers", Any(&["calls"])), ("POST /api/site/followup/:id", Any(&["calls"])), ("GET /api/site/content", Admin), ("POST /api/site/content", Admin),
     ("GET /api/calls/next", Any(&["calls"])), ("POST /api/calls", Any(&["calls"])), ("GET /api/dashboard", Any(&["reports"])), ("GET /api/reports", Any(&["reports"])),
     ("GET /api/gps", Any(&["gps"])), ("GET /api/gps/day", Any(&["gps"])),
@@ -796,13 +796,14 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                    (SELECT COALESCE(sum(amount), 0) FROM payments WHERE collected_by = $1::uuid AND paid_at::date = current_date) AS collected_today,
                    (SELECT COALESCE(sum(amount), 0) FROM expenses WHERE staff_id = $1::uuid AND spent_at::date = current_date AND category <> 'təhvil') AS spent_today", p![sid.clone()]).await?;
             // Kataloq üçün dövrün bütün hərəkətləri: days yoxdursa 30 gün, "all" — hamısı
-            let days = match c.q("days") { "all" => None, "" => Some(30), d => Some(parse_int(&json!(d)).unwrap_or(30).clamp(0, 3650)) };
+            let days = days_back(c);
             let moves = db.rows(
                 "SELECT * FROM (
                    SELECT 'in' AS kind, p.id, c.name AS title, p.method AS sub, p.amount, p.paid_at AS at, p.customer_id, p.order_id, COALESCE(p.note, '') AS note,
-                          COALESCE(o.address, c.address, '') AS address FROM payments p JOIN customers c ON c.id = p.customer_id LEFT JOIN orders o ON o.id = p.order_id WHERE p.collected_by = $1::uuid
+                          COALESCE(o.address, c.address, '') AS address, NULL::boolean AS photo FROM payments p JOIN customers c ON c.id = p.customer_id LEFT JOIN orders o ON o.id = p.order_id WHERE p.collected_by = $1::uuid
                    UNION ALL
-                   SELECT 'out', e.id, e.category, COALESCE(e.note, ''), e.amount, e.spent_at, NULL, NULL, COALESCE(e.note, ''), '' FROM expenses e WHERE e.staff_id = $1::uuid
+                   SELECT 'out', e.id, e.category, COALESCE(e.note, ''), e.amount, e.spent_at, NULL, NULL, COALESCE(e.note, ''), '',
+                          CASE WHEN e.category NOT IN ('təhvil', 'Girov qaytarma') THEN EXISTS (SELECT 1 FROM expense_photos x WHERE x.expense_id = e.id) END FROM expenses e WHERE e.staff_id = $1::uuid
                  ) m WHERE $2::int IS NULL OR at::date >= current_date - $2::int ORDER BY at DESC LIMIT 3000", p![sid, days.map(|d| d.to_string())]).await?;
             merge(sum, vec![("moves", moves.into())])
         }
@@ -811,8 +812,17 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             need(amount > 0.0, "Məbləğ səhvdir")?;
             need(!category.is_empty(), "Kateqoriya seçilməyib")?;
             need(!truthy(cu) || is_uuid(cu), "client_uuid səhvdir")?;
-            db.exec("INSERT INTO expenses (client_uuid, staff_id, category, amount, note) VALUES ($1::uuid,$2::uuid,$3,$4::numeric,$5) ON CONFLICT (client_uuid) DO NOTHING",
-                p![s(cu).filter(|_| truthy(cu)), uid, category, amount, opt_text(at(b, "note"))]).await?;
+            // Qəbz şəkli xərclə birlikdə gəlir. Köhnə versiyalar şəkilsiz göndərir: xərc itməsin deyə yazılır, siyahıda «qəbz yoxdur» görünür
+            let data = Some(text(at(b, "data"))).filter(|d| !d.is_empty());
+            if let Some(d) = &data { photo_ok(d)?; }
+            let num = |k: &str, max: f64| at(b, k).as_f64().filter(|v| v.abs() <= max);
+            let (lat, lng) = match (num("lat", 90.0), num("lng", 180.0)) { (Some(a), Some(o)) => (Some(a), Some(o)), _ => (None, None) };
+            let acc = lat.and(num("acc", 1e7)).map(|v| (v.round() as i64).to_string());
+            db.exec("WITH e AS (INSERT INTO expenses (client_uuid, staff_id, category, amount, note) VALUES ($1::uuid,$2::uuid,$3,$4::numeric,$5) ON CONFLICT (client_uuid) DO NOTHING RETURNING id)
+                     INSERT INTO expense_photos (expense_id, data, lat, lng, acc, taken_at)
+                     SELECT id, decode($6, 'base64'), $7::float8, $8::float8, $9::int, LEAST(now(), COALESCE(to_timestamp($10::float8 / 1000), now())) FROM e WHERE $6::text IS NOT NULL",
+                p![s(cu).filter(|_| truthy(cu)), uid, category, amount, opt_text(at(b, "note")), data, lat.map(|v| v.to_string()), lng.map(|v| v.to_string()), acc,
+                   num("taken_at", 4e12).filter(|v| *v > 1.7e12).map(|v| v.to_string())]).await?;
             json!({})
         }
 
@@ -823,6 +833,18 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             db.exec("UPDATE expenses SET category = $1, amount = $2::numeric, note = $3 WHERE id = $4::bigint", p![category, amount, opt_text(at(b, "note")), &c.id]).await?;
             json!({})
         }
+        "GET /api/expenses/:id/photo" => {
+            let Some(r) = db.row("SELECT e.staff_id, e.category, e.amount, e.note, e.spent_at, s.name AS staff, encode(x.data, 'base64') AS data, x.lat, x.lng, x.acc, x.taken_at
+                FROM expenses e JOIN expense_photos x ON x.expense_id = e.id LEFT JOIN staff s ON s.id = e.staff_id WHERE e.id = $1::bigint", p![&c.id]).await? else { return err(404, "Qəbz yoxdur"); };
+            if !is_admin(u) && r["staff_id"] != u["id"] { return err(403, "Bu xərc sizə aid deyil"); }
+            r
+        }
+        // Bütün işçilərin xərcləri qəbzi və yeri ilə (təhvil və avtomatik girov qaytarma xərc sayılmır)
+        "GET /api/receipts" => db.rows(
+            "SELECT e.id, e.category, e.amount, COALESCE(e.note, '') AS note, e.spent_at, s.name AS staff, x.expense_id IS NOT NULL AS photo, x.lat, x.lng, x.acc, x.taken_at
+             FROM expenses e LEFT JOIN expense_photos x ON x.expense_id = e.id LEFT JOIN staff s ON s.id = e.staff_id
+             WHERE e.category NOT IN ('təhvil', 'Girov qaytarma') AND ($1::int IS NULL OR e.spent_at::date >= current_date - $1::int) ORDER BY e.spent_at DESC LIMIT 1000",
+            p![days_back(c).map(|d| d.to_string())]).await?.into(),
         "DELETE /api/expenses/:id" => { db.exec("DELETE FROM expenses WHERE id = $1::bigint", p![&c.id]).await?; json!({}) }
 
         "POST /api/expense-templates" => {
@@ -1222,7 +1244,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                 db.row("SELECT encode(data, 'base64') AS data, at, (SELECT name FROM staff WHERE id = staff_id) AS staff FROM order_photos WHERE order_id = $1::bigint", p![&c.id]).await?.unwrap_or(json!({}))
             } else {
                 let data = text(at(b, "data"));
-                need(data.len() > 100 && data.len() < 990_000 && data.bytes().all(|x| x.is_ascii_alphanumeric() || b"+/=".contains(&x)), "Şəkil çox böyükdür və ya səhvdir")?;
+                photo_ok(&data)?;
                 db.exec("INSERT INTO order_photos (order_id, data, staff_id) VALUES ($1::bigint, decode($2, 'base64'), $3::uuid)
                          ON CONFLICT (order_id) DO UPDATE SET data = EXCLUDED.data, staff_id = EXCLUDED.staff_id, at = now()", p![&c.id, data, uid]).await?;
                 json!({})
@@ -1472,6 +1494,12 @@ mod tests {
     }
 }
 
+/// Dövr süzgəci: days yoxdursa 30 gün, "all" — hamısı
+fn days_back(c: &Ctx) -> Option<i64> { match c.q("days") { "all" => None, "" => Some(30), d => Some(parse_int(&json!(d)).unwrap_or(30).clamp(0, 3650)) } }
+/// base64 JPEG (telefon 1280 px-ə kiçildib göndərir)
+fn photo_ok(d: &str) -> R<()> {
+    need(d.len() > 100 && d.len() < 990_000 && d.bytes().all(|x| x.is_ascii_alphanumeric() || b"+/=".contains(&x)), "Şəkil çox böyükdür və ya səhvdir")
+}
 /// Dəyişikliklər jurnalı: silinəndən əvvəlki vəziyyət (sifariş — müştəri adı və sətirləri ilə).
 pub async fn snapshot(app: &App, name: &str, id: &str) -> Value {
     let sql = match name {

@@ -65,7 +65,7 @@ async function http(method, path, body, raw, opId, signal) {
 }
 
 // Canlı məlumat (xəritə, zəng) və nüsxədən cavablanan siyahılar ayrıca keşlənmir
-const NOCACHE = /^(gps|rtc|notifications|sync|customers|orders|debts|calls\/next)/;
+const NOCACHE = /^(gps|rtc|notifications|sync|customers|orders|debts|calls\/next|expenses)/;
 async function get(path) {
   try {
     const d = await http('GET', path);
@@ -276,7 +276,7 @@ function useAccount(user) { // hesab dəyişəndə həmin hesabın öz növbəsi
 
 // ── real vaxt ───────────────────────────────────────────────────────────────
 // Server hər dəyişiklikdən sonra uzun sorğu kanalına (rtc/poll) "data" hadisəsi göndərir → açıq siyahı dərhal yenilənir.
-const LIVE = new Set(['dash', 'orders', 'customers', 'customer', 'debts', 'cash', 'reports', 'staff', 'zones', 'products', 'more', 'sync', 'stock', 'followups', 'due', 'requests', 'dayend', 'audit']);
+const LIVE = new Set(['dash', 'receipts', 'orders', 'customers', 'customer', 'debts', 'cash', 'reports', 'staff', 'zones', 'products', 'more', 'sync', 'stock', 'followups', 'due', 'requests', 'dayend', 'audit']);
 function liveRefresh() {
   if (!S.token || !S.boot || document.hidden || !LIVE.has(currentView().name)) return;
   clearTimeout(liveRefresh.t);

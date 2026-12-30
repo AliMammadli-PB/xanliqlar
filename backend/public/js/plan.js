@@ -201,11 +201,12 @@ async function shrink(src) {
   for (let q = .72; q > .3; q -= .12) { const d = c.toDataURL('image/jpeg', q).split(',')[1]; if (d.length < 900000) return d; }
   throw new Error('Şəkil çox böyükdür');
 }
-async function snapPhoto() { // kamera görüntüsündən bir kadr
+async function snapPhoto(title = 'Şəkil çək', onOpen) { // kamera görüntüsündən bir kadr
   const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 } } });
   try {
+    onOpen?.();
     return await new Promise(res => {
-      const d = sheet(`<h2>Şəkil çək</h2><video id="snapv" autoplay playsinline muted style="width:100%;border-radius:12px;background:#000"></video>
+      const d = sheet(`<h2>${esc(title)}</h2><video id="snapv" autoplay playsinline muted style="display:block;width:100%;max-height:58vh;object-fit:contain;border-radius:12px;background:#000"></video>
         <div class="row2" style="margin-top:12px"><button class="btn ghost" data-r="0">Ləğv et</button><button class="btn primary" data-r="1">${ic('check', 'sm')}Çək</button></div>`, res);
       const v = d.querySelector('#snapv'); v.srcObject = stream;
       d.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (!b) return;

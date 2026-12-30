@@ -77,7 +77,7 @@ const haptic = (kind = 0) => { try { window.XanApp?.haptic ? XanApp.haptic(kind)
 const ART = {
   dash: 'overview', orders: 'orders', customers: 'customers', more: 'more', order: 'orders', newOrder: 'orders',
   customer: 'customers', pick: 'customers', custForm: 'customers', calls: 'headset', followups: 'headset', siteContent: 'overview', route: 'route', cmap: 'map', due: 'headset', dayend: 'wallet', audit: 'staff', dupes: 'customers', requests: 'orders', debts: 'debt',
-  cash: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
+  cash: 'wallet', receipts: 'wallet', expense: 'wallet', pay: 'wallet', reports: 'overview', gps: 'map', unit: 'route',
   stock: 'bottle', stockForm: 'bottle', talk: 'video', staff: 'staff', staffForm: 'staff', zones: 'zones', products: 'bottle', productForm: 'bottle', settings: 'settings',
 };
 const art = (name, fallback) => name

@@ -105,6 +105,21 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
   assert.equal((await call(null, 'GET', 'sync')).status, 401);
 
   // real vaxt: dəyişiklik onlayn cihazın uzun sorğusuna "data" hadisəsi kimi çatır
+  // qəbz: şəkil və yer xərclə birlikdə yazılır; özü və admin görür, başqası yox; səhv şəkil rədd olunur
+  const jpg = '/9j/' + 'A'.repeat(400), qb = { client_uuid: crypto.randomUUID(), category: 'Qəbzli', amount: 1, data: jpg, lat: 40.4, lng: 49.85, acc: 12.4, taken_at: Date.now() - 60000 };
+  await ok(driver, 'POST', 'expenses', qb); await ok(driver, 'POST', 'expenses', qb);
+  const rm = (await ok(driver, 'GET', 'cash')).moves, rx = rm.filter(x => x.title === 'Qəbzli');
+  assert.equal(rx.length, 1); assert.equal(rx[0].photo, true); assert.equal(rm.find(x => x.title === 'Yanacaq').photo, false); assert.equal(rm.find(x => x.kind === 'in').photo, null);
+  const rp = await ok(driver, 'GET', `expenses/${rx[0].id}/photo`);
+  assert.equal(rp.data.replace(/\s/g, ''), jpg); assert.deepEqual([rp.lat, rp.lng, rp.acc], [40.4, 49.85, 12]); assert(Date.now() - new Date(rp.taken_at) > 50000);
+  assert.equal((await call(seller, 'GET', `expenses/${rx[0].id}/photo`)).status, 403);
+  assert.equal((await call(driver, 'GET', 'receipts')).status, 403);
+  assert.equal((await call(driver, 'POST', 'expenses', { category: 'Q', amount: 1, data: '<script>' })).status, 400);
+  const rl = await ok(admin, 'GET', 'receipts');
+  assert(rl.some(x => x.category === 'Qəbzli' && x.photo && x.lat === 40.4) && rl.some(x => x.category === 'Yanacaq' && !x.photo && x.lat === null));
+  await ok(admin, 'DELETE', `expenses/${rx[0].id}`);
+  assert.equal((await call(admin, 'GET', `expenses/${rx[0].id}/photo`)).status, 404);
+
   const poll = call(driver, 'GET', 'rtc/poll');
   await new Promise(r => setTimeout(r, 300));
   await ok(seller, 'POST', 'payments', { customer_id: c.id, amount: 1 });

@@ -65,7 +65,7 @@ const sumOf = xs => round2(xs.reduce((s, x) => s + (x.kind === 'in' ? +x.amount 
 const sgn = v => (v > 0 ? '+' : v < 0 ? '−' : '') + m(Math.abs(v));
 const moveRow = x => x.kind === 'in'
   ? lrow(ic('coin', 'sm'), x.title, [x.order_id ? `Sifariş #${x.order_id}` : 'Borc ödənişi', x.sub === 'cash' ? 'nağd' : 'köçürmə', tlabel(x.at), x.address, x.note].filter(Boolean).join(' · '), `<span class="rt num pos">+${m(x.amount)}</span>`, x.customer_id ? 'cust' : '', x.customer_id || '', 'on')
-  : lrow(ic('wallet', 'sm'), x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, [tlabel(x.at), x.note].filter(Boolean).join(' · '), `<span class="rt num">−${m(x.amount)}</span>`, P().admin && x.id ? 'edit' : '', x.id || '');
+  : lrow(ic('wallet', 'sm'), x.title === 'təhvil' ? 'Şirkətə təhvil' : x.title, [tlabel(x.at), x.note, x.photo === true ? 'qəbz var' : x.photo === false ? 'qəbz yoxdur' : ''].filter(Boolean).join(' · '), `<span class="rt num">−${m(x.amount)}</span>`, x.photo ? 'rcpt' : P().admin && x.id ? 'edit' : '', x.id || '');
 const byDay = rows => { // gün başlığı, günün yazı sayı və cəmi
   const days = {}; rows.forEach(x => (days[ymd(new Date(x.at))] ??= []).push(x));
   return Object.entries(days).map(([d, xs]) => `<div class="sec"><h2>${overviewDate(d)}</h2><span class="num">${xs.length} · ${sgn(sumOf(xs))}</span></div><div class="card list">${xs.map(moveRow).join('')}</div>`).join('');
@@ -82,15 +82,70 @@ views.cash = async (_, current) => {
     body: `${P().admin ? `<div class="chips" style="margin-top:2px">${pickChip('kstaff', who, 'Mənim kassam', KV.staff)}</div>` : ''}
       ${hero('Cibdə olan pul', `${num(r.balance)}<small>₼</small>`, { stats: [['Bu günün gəliri', '+' + m(r.collected_today), 'pos'], ['Bu gün xərc', '−' + m(r.spent_today)]] })}
       ${KV.staff ? '' : `<div class="row2" style="margin-top:10px"><button class="btn tonal sm" data-act="expense">${ic('plus', 'sm')}Xərc əlavə et</button><button class="btn ghost sm" data-act="hand">${ic('wallet', 'sm')}Təhvil ver</button></div>`}
+      ${P().admin ? `<button class="btn ghost sm" style="margin-top:8px" data-act="rcpts">${ic('map', 'sm')}Qəbzlər xəritədə</button>` : ''}
       <div class="seg ktabs" style="margin-top:14px" role="tablist">${KTABS.map(([k, l]) => `<button type="button" role="tab" class="chip ${KV.tab === k ? 'on' : ''}" data-act="ktab" data-arg="${k}" aria-selected="${KV.tab === k}">${l}<small class="num">${sgn(sumOf(of(k)))}</small></button>`).join('')}</div>
       <div class="chips" style="margin:10px 0 0" aria-label="Dövr">${KPER.map(([k, l]) => `<button type="button" class="chip ${KV.days === k ? 'on' : ''}" data-act="days" data-arg="${k}" aria-pressed="${KV.days === k}">${l}</button>`).join('')}</div>
       <div class="sec"><h2>${rows.length} yazı</h2><span class="num ${sumOf(rows) > 0 ? 'pos' : ''}">${sgn(sumOf(rows))}</span></div>
       ${byDay(rows) || `<div class="card">${empty('wallet', 'Bu dövrdə yazı yoxdur')}</div>`}
       ${r.moves.length >= 3000 ? '<p class="hint">Ən son 3000 yazı göstərilir — daha qısa dövr seçin.</p>' : ''}`,
-    a: { edit: id => go('expense', { edit: r.moves.find(x => x.kind === 'out' && String(x.id) === id) }), expense: () => go('expense', {}), hand: () => go('expense', { hand: true, balance: r.balance }),
+    a: { edit: id => go('expense', { edit: r.moves.find(x => x.kind === 'out' && String(x.id) === id) }), rcpt: id => showReceipt(id).catch(e => toast(e.message)), rcpts: () => go('receipts'), expense: () => go('expense', {}), hand: () => go('expense', { hand: true, balance: r.balance }),
       cust: id => go('customer', +id), days: v => { KV.days = v; render(); }, ktab: v => { KV.tab = v; render(); },
       kstaff: async () => { const v = await choose('Kassa', [{ id: '', name: 'Mənim kassam' }, ...staff.filter(s => s.active !== false && s.id !== U().id)], KV.staff); if (v !== undefined) { KV.staff = v; render(); } } },
   });
+};
+// ── qəbz: yerində kamera ilə şəkil + telefonun yeri ─────────────────────────
+const gpsOnce = o => new Promise((ok, no) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }), no, o) : no({ code: 2 }));
+// Dəqiq yer 12 saniyəyə tapılmasa təxmini yer götürülür; icazə yoxdursa { denied }, tapılmasa {}
+const whereAmI = () => Promise.race([
+  gpsOnce({ enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }).catch(e => e.code === 1 ? { denied: true } : gpsOnce({ enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }).catch(() => ({}))),
+  new Promise(ok => setTimeout(ok, 30000, {}))]);
+// Qalereya qəsdən yoxdur: köhnə və ya başqasının qəbzi əlavə olunmasın
+async function takeReceipt() {
+  let at;
+  const src = await snapPhoto('Qəbzin şəklini çək', () => { at = whereAmI(); }).catch(() => { toast('Kamera açılmadı — telefonun ayarlarında kameraya icazə verin'); });
+  if (!src) return;
+  const taken_at = Date.now(), data = await shrink(src);
+  toast('Yer təyin olunur…');
+  const { denied, ...ll } = await at;
+  if (denied && !P().admin) { toast('Yer icazəsi verilməyib — telefonun ayarlarında icazə verib yenidən çəkin'); return; }
+  return { data, taken_at, ...ll };
+}
+const accText = x => x.lat == null ? 'Yer tapılmadı' : `Yer xəritədə qeyd olundu${x.acc ? ` · dəqiqlik ${num(x.acc)} m` : ''}`;
+async function showReceipt(id) {
+  const r = await get(`expenses/${id}/photo`);
+  const d = sheet(`<h2>${esc(r.category)} — ${m(r.amount)}</h2><p class="hint" style="margin-top:0">${esc([r.staff, 'çəkilib ' + tlabel(r.taken_at), r.note].filter(Boolean).join(' · '))}</p>
+    <img src="data:image/jpeg;base64,${esc(r.data)}" alt="Qəbzin şəkli" style="width:100%;border-radius:12px">
+    ${r.lat == null ? '' : '<div id="rcmap" class="mapframe" style="height:220px;min-height:0;margin-top:12px"></div>'}<p class="hint">${accText(r)}</p>
+    <div class="row2">${r.lat == null ? '' : `<a class="btn ghost" href="https://www.google.com/maps/search/?api=1&query=${+r.lat},${+r.lng}" target="_blank" rel="noopener">${ic('map', 'sm')}Google Maps</a>`}${P().admin ? '<button class="btn ghost" data-r="edit">Düzəlt</button>' : ''}<button class="btn primary" data-r="ok">Bağla</button></div>`,
+    v => v && go('expense', { edit: { id: +id, title: r.category, amount: r.amount, sub: r.note || '' } }));
+  d.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) d.shut(b.dataset.r === 'edit'); });
+  if (r.lat == null) return;
+  await loadLeaflet().catch(e => toast(e.message));
+  if (!window.L || !d.isConnected) return;
+  const map = mkMap('rcmap', null).setView([r.lat, r.lng], 16);
+  L.marker([r.lat, r.lng], { icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], html: '<div class="smark">₼</div>' }) }).addTo(map);
+  setTimeout(() => d.isConnected && map.invalidateSize(), 350);
+}
+// Bütün işçilərin qəbzləri: xəritə + siyahı (boss və super admin)
+const RC = { days: '' };
+views.receipts = async (_, current) => {
+  if (!$('#rcall')) loading('Qəbzlər');
+  const [rows] = await Promise.all([get('receipts' + (RC.days ? '?days=' + RC.days : '')), loadLeaflet().catch(e => toast(e.message))]);
+  if (!current()) return;
+  const on = rows.filter(x => x.lat != null), none = rows.filter(x => !x.photo).length;
+  page({
+    title: 'Qəbzlər', sub: `${rows.length} xərc${none ? ` · ${none} qəbzsiz` : ''}`,
+    body: `<div class="chips" style="margin-top:2px" aria-label="Dövr">${KPER.map(([k, l]) => `<button type="button" class="chip ${RC.days === k ? 'on' : ''}" data-act="days" data-arg="${k}" aria-pressed="${RC.days === k}">${l}</button>`).join('')}</div>
+      <div id="rcall" class="mapframe" style="margin-top:10px"></div>
+      <div class="card list" style="margin-top:12px">${rows.map(x => lrow(ic(x.lat != null ? 'pin' : 'wallet', 'sm'), `${x.staff || 'Silinmiş işçi'} — ${x.category}`, [tlabel(x.spent_at), x.note, !x.photo ? 'qəbz yoxdur' : x.lat == null ? 'yer tapılmadı' : ''].filter(Boolean).join(' · '),
+        `<span class="rt num">−${m(x.amount)}</span>`, x.photo ? 'rcpt' : 'edit', x.id, x.photo ? 'on' : '')).join('') || empty('wallet', 'Bu dövrdə xərc yoxdur')}</div>`,
+    a: { days: v => { RC.days = v; render(); }, rcpt: id => showReceipt(id).catch(e => toast(e.message)),
+      edit: id => { const x = rows.find(r => String(r.id) === id); go('expense', { edit: { id: x.id, title: x.category, amount: x.amount, sub: x.note } }); } },
+  });
+  if (!window.L) return;
+  const map = mkMap('rcall', null);
+  const pts = on.map(x => L.marker([x.lat, x.lng], { icon: L.divIcon({ className: '', iconSize: [24, 24], iconAnchor: [12, 12], html: '<div class="smark">₼</div>' }) }).addTo(map).on('click', () => showReceipt(x.id).catch(e => toast(e.message))));
+  if (pts.length) map.fitBounds(L.featureGroup(pts).getBounds().pad(.15), { maxZoom: 16 });
 };
 const EXP_CATS = ['Yanacaq', 'Təmir', 'Yemək', 'Cərimə', 'Daşınma', 'Digər'];
 // Kateqoriyaları boss və super admin dəyişir (settings.expense_cats); siyahı boşdursa ilkin dəst
@@ -113,11 +168,15 @@ views.expense = X => {
       ${admin ? `<div class="row2" style="margin:-4px 0 12px"><button class="btn ghost sm" data-act="addcat">${ic('plus', 'sm')}Yeni kateqoriya</button><button class="btn ghost sm" data-act="delcat">«${esc(X.cat)}» sil</button></div>` : ''}
       ${field('coin', 'Məbləğ (₼)', inp('eamount', E ? E.amount : X.hand && X.balance > 0 ? X.balance : '', 'inputmode="decimal"'))}
       ${field('note', 'Qeyd', inp('enote', E ? E.sub : '', 'placeholder="İstəyə görə"'))}
-      ${E || hand ? '' : `<button type="button" class="btn ghost sm" data-act="savetpl">${ic('plus', 'sm')}Şablon kimi saxla</button>`}
+      ${E || hand ? '' : `<h2 class="group">Qəbz</h2>
+      ${X.shot ? `<img src="data:image/jpeg;base64,${X.shot.data}" alt="Qəbzin şəkli" style="display:block;width:100%;max-height:260px;object-fit:contain;border-radius:12px;background:var(--sunken)"><p class="hint">${accText(X.shot)}</p>` : `<p class="hint">${P().admin ? 'İstəyə görə. ' : 'Mütləqdir. '}Şəkil yalnız kamera ilə çəkilir, çəkildiyi yer xəritədə saxlanır.</p>`}
+      <button type="button" class="btn ${X.shot ? 'ghost' : 'tonal'}" style="margin-bottom:14px" data-act="shot">${ic('video', 'sm')}${X.shot ? 'Yenidən çək' : 'Qəbzin şəklini çək'}</button>
+      <button type="button" class="btn ghost sm" data-act="savetpl">${ic('plus', 'sm')}Şablon kimi saxla</button>`}
       ${E ? `<button class="btn danger" style="margin-top:10px" data-act="del">${hand ? 'Təhvili sil' : 'Xərci sil'}</button>` : ''}`,
     foot: `<button class="btn primary" data-act="save">${ic('check', 'sm')}Yadda saxla</button>`,
     a: {
       cat: v => { X.cat = v; redraw(); },
+      shot: (_, el) => busy(el, async () => { const s = await takeReceipt(); if (!s) return; X.shot = s; if (currentView().arg === X) redraw(); }),
       tpl: v => { const t = tpls.find(x => x.id === +v); X.tpl = t.id; X.cat = t.category; render(); $('#eamount').value = +t.amount || ''; $('#enote').value = t.note; if (!+t.amount) $('#eamount').focus(); },
       savetpl: (_, el) => busy(el, async () => {
         const amount = parseFloat(val('eamount') || '0');
@@ -139,7 +198,8 @@ views.expense = X => {
         const amount = parseFloat(val('eamount'));
         if (!(amount > 0)) return toast('Məbləğ daxil edin');
         if (E) { await send('PUT', 'expenses/' + E.id, { category: X.cat, amount, note: val('enote') }); toast('Saxlanıldı'); return back(); }
-        const r = await send('POST', 'expenses', { client_uuid: X.uuid, category: X.cat, amount, note: val('enote') }, true);
+        if (!hand && !X.shot && !P().admin) return toast('Əvvəlcə qəbzin şəklini çəkin');
+        const r = await send('POST', 'expenses', { client_uuid: X.uuid, category: X.cat, amount, note: val('enote'), ...(hand ? {} : X.shot) }, true);
         haptic(1); if (!r.queued) toast('Yazıldı'); back();
       }),
     },

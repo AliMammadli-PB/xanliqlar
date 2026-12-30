@@ -30,7 +30,9 @@ import androidx.webkit.WebViewAssetLoader;
 public class MainActivity extends Activity {
     static final String HOME = BuildConfig.HOME;
     static final Uri HOME_URI = Uri.parse(HOME);
-    private static final int REQUEST_MEDIA = 1, REQUEST_NOTIFY = 2, REQUEST_FILE = 3;
+    private static final int REQUEST_MEDIA = 1, REQUEST_NOTIFY = 2, REQUEST_FILE = 3, REQUEST_GEO = 4;
+    private android.webkit.GeolocationPermissions.Callback pendingGeo;   // yer sorğusu sistem icazəsini gözləyir
+    private String geoOrigin;
     private android.webkit.ValueCallback<Uri[]> pendingFile;   // sifarişə şəkil: qalereyadan seçim
     static volatile boolean visible;   // ekran açıqdır → arxa fon xidməti (LinkService) bildiriş göstərmir
     private boolean inCall;
@@ -77,10 +79,9 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);   // IndexedDB (oflayn nüsxə, növbə) və cihaz ayarları
-        // Sərt WebView siyasəti: fayl/content:// girişi yox, qarışıq (http) məzmun yox, yeni pəncərə yox, yer məlumatı yox
+        // Sərt WebView siyasəti: fayl/content:// girişi yox, qarışıq (http) məzmun yox, yeni pəncərə yox; yer yalnız qəbz çəkiləndə, icazə ilə
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setGeolocationEnabled(false);
         s.setSupportMultipleWindows(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         if (android.os.Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
@@ -115,6 +116,19 @@ public class MainActivity extends Activity {
             public void onPermissionRequestCanceled(PermissionRequest request) {
                 if (pendingMedia == request) pendingMediaCanceled = true;
             }
+
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback callback) {
+                Uri o = Uri.parse(origin);
+                if (!HOME_URI.getScheme().equals(o.getScheme()) || !HOME_URI.getAuthority().equals(o.getAuthority()) || pendingGeo != null) { callback.invoke(origin, false, false); return; }
+                if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) { callback.invoke(origin, true, false); return; }
+                pendingGeo = callback;
+                geoOrigin = origin;
+                requestPermissions(new String[] { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }, REQUEST_GEO);
+            }
+
+            @Override
+            public void onGeolocationPermissionsHidePrompt() { pendingGeo = null; }
 
             @Override
             public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -226,6 +240,10 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == REQUEST_GEO && pendingGeo != null) {   // təxmini yer icazəsi də kifayətdir
+            pendingGeo.invoke(geoOrigin, checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED, false);
+            pendingGeo = null;
+        }
         if (code != REQUEST_MEDIA || pendingMedia == null) return;
         boolean ok = results.length > 0 && results.length == permissions.length;
         for (int r : results) ok &= r == PackageManager.PERMISSION_GRANTED;

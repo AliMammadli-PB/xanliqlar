@@ -119,7 +119,7 @@ async fn serve_file(app: &App, root: &Path, rel: &str) -> Option<Resp> {
         let html = tokio::fs::read_to_string(&file).await.ok()?;
         let html = regex::Regex::new(r#"((?:app\.css|js/[\w-]+\.js))""#).unwrap().replace_all(&html, format!("${{1}}?v={}\"", app.asset_v));
         return Some(reply(200, mime(ext), &[("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "SAMEORIGIN"),
-            ("Referrer-Policy", "same-origin"), ("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")], html.into_owned()));
+            ("Referrer-Policy", "same-origin"), ("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(self)")], html.into_owned()));
     }
     // ponytail: fayl bütöv yaddaşa oxunur (ən böyüyü APK, bir neçə MB); çox böyük fayl gələrsə axınla göndərmək lazımdır
     let bytes = tokio::fs::read(&file).await.ok()?;

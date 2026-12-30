@@ -239,6 +239,15 @@ CREATE TABLE IF NOT EXISTS order_photos (
   staff_id uuid,
   at       timestamptz NOT NULL DEFAULT now()
 );
+-- Xərcin qəbzi: yerində kamera ilə çəkilən şəkil və çəkildiyi yer (telefonun GPS-i; tapılmayıbsa boş)
+CREATE TABLE IF NOT EXISTS expense_photos (
+  expense_id bigint PRIMARY KEY REFERENCES expenses(id) ON DELETE CASCADE,
+  data     bytea NOT NULL,
+  lat      double precision,
+  lng      double precision,
+  acc      integer,
+  taken_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS order_requests (
   id          bigserial PRIMARY KEY,
   name        text NOT NULL,
