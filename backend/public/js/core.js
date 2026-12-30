@@ -41,6 +41,7 @@ const uuid = () => {
 const phones = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
 const intl = p => { const d = String(p || '').replace(/\D/g, ''); return d.length === 9 ? '994' + d : d.length === 10 && d[0] === '0' ? '994' + d.slice(1) : d; };
 const ph = p => { const d = intl(p); return /^994\d{9}$/.test(d) ? `+994 ${d.slice(3, 5)} ${d.slice(5, 8)} ${d.slice(8, 10)} ${d.slice(10)}` : String(p || ''); };
+const pname = (names, p) => names?.[intl(p)] || ''; // əlavə nömrənin kimə aid olduğu
 const phs = s => phones(s).map(ph).join(', ');
 // Ünvan → Waze. Waze keçidi olduğu kimi açılır; keçiddə və ya ünvanda koordinat varsa (40.38,49.80 · 40°23'17.4"N 49°48'12.3"E)
 // Waze həmin nöqtəyə yol göstərir; yoxdursa keçidin özü, o da yoxdursa ünvan mətni ilə Waze axtarışı.
@@ -125,12 +126,12 @@ const choose = (title, opts, current) => new Promise(res => {
   d.addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (b) d.shut(opts[b.dataset.i].id); });
 });
 // Müştəriyə zəng: hər nömrə üçün adi zəng və ya WhatsApp
-async function callMenu(phone) {
+async function callMenu(phone, names) {
   const list = phones(phone);
   if (!list.length) return toast('Telefon nömrəsi yoxdur');
-  const v = await choose('Zəng', list.flatMap(p => { const d = intl(p), az = /^994\d{9}$/.test(d); return [
-    { id: 'tel:' + (az ? '+' + d : p), name: 'Adi zəng', sub: ph(p), icon: 'phone' },
-    ...(d.length >= 11 ? [{ id: 'https://wa.me/' + d, name: 'WhatsApp', sub: ph(p), icon: 'chat' }] : [])]; }));
+  const v = await choose('Zəng', list.flatMap(p => { const d = intl(p), az = /^994\d{9}$/.test(d), sub = [ph(p), pname(names, p)].filter(Boolean).join(' · '); return [
+    { id: 'tel:' + (az ? '+' + d : p), name: 'Adi zəng', sub, icon: 'phone' },
+    ...(d.length >= 11 ? [{ id: 'https://wa.me/' + d, name: 'WhatsApp', sub, icon: 'chat' }] : [])]; }));
   if (v) Object.assign(document.createElement('a'), { href: v, target: v.startsWith('tel:') ? '' : '_blank', rel: 'noopener' }).click();
 }
 const askText = (title, value = '', label = 'Ad', attrs = '') => new Promise(res => {

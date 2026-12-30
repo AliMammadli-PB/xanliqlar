@@ -256,6 +256,8 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS deposit integer NOT NULL DEFAULT 0;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS deposit_amount numeric(12,2) NOT NULL DEFAULT 0;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS deposit_count integer NOT NULL DEFAULT 0;
 ALTER TABLE staff ADD COLUMN IF NOT EXISTS work_hours text;
+-- v1.7.14: əlavə nömrənin kimə aid olduğu — {"994501112233": "Aygün"}; nömrələrin özü phone sütunundadır
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS phone_names jsonb NOT NULL DEFAULT '{}';
 
 -- v1.7.12: load — sürücünün anbardan satış üçün götürdüyü dolu bidon (qty mənfi), satılmayıb qaytardığı (qty müsbət)
 ALTER TABLE stock_moves DROP CONSTRAINT IF EXISTS stock_moves_kind_check;

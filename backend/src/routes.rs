@@ -97,6 +97,18 @@ pub fn norm_phone(raw: &str) -> String {
         }
     }).collect::<Vec<_>>().join(", ")
 }
+/// Əlavə nömrələrin adları: {rəqəmlər: ad}. Yalnız `phone`-da olan nömrələr saxlanır. Açar yoxdursa None (köhnə versiyanın sorğusu mövcudu saxlayır).
+fn phone_names(b: &Value, phone: &str) -> P {
+    let digits = |x: &str| x.chars().filter(char::is_ascii_digit).collect::<String>();
+    let have: Vec<String> = phone.split(',').map(digits).collect();
+    let out: Map<String, Value> = b.get("phone_names")?.as_object()?.iter().filter_map(|(k, v)| {
+        let (k, v) = (digits(&norm_phone(k)), trimmed(v).chars().take(80).collect::<String>());
+        (!v.is_empty() && have.contains(&k)).then(|| (k, json!(v)))
+    }).collect();
+    Some(Value::Object(out).to_string())
+}
+/// Müştərinin adı və ya əlavə nömrəsinin adı axtarışa uyğundur ($2 — %mətn%).
+const NAME_HIT: &str = "(c.name ILIKE $2 OR EXISTS (SELECT 1 FROM jsonb_each_text(c.phone_names) pn WHERE pn.value ILIKE $2))";
 /// Axtarış mətni nömrədirsə ölkə kodu və baş sıfır atılır ki, "050…", "+99450…" və "50…" eyni nömrəni tapsın.
 fn phone_like(q: &str) -> String {
     let d: String = q.chars().filter(char::is_ascii_digit).collect();
@@ -200,7 +212,7 @@ async fn body_zone(db: &mut Db, b: &Value, address: &str, url: &str) -> R<P> {
 
 const ORDER_SELECT: &str = "
   SELECT o.id, o.customer_id, o.driver_id, o.zone_id, o.plan_date, o.status, o.total_amount, o.note, o.completed_at, o.pickup, o.returned,
-    o.deposit, o.deposit_amount, c.name AS customer_name, c.phone, COALESCE(o.address, c.address) AS address, CASE WHEN o.address IS NULL THEN c.address_url ELSE o.address_url END AS address_url, c.canister_count, b.debt, s.name AS driver_name,
+    o.deposit, o.deposit_amount, c.name AS customer_name, c.phone, c.phone_names, COALESCE(o.address, c.address) AS address, CASE WHEN o.address IS NULL THEN c.address_url ELSE o.address_url END AS address_url, c.canister_count, b.debt, s.name AS driver_name,
     (SELECT json_agg(json_build_object('product_id', i.product_id, 'name', p.name, 'qty', i.qty, 'unit_price', i.unit_price, 'is_canister', p.is_canister))
        FROM order_items i JOIN products p ON p.id = i.product_id WHERE i.order_id = o.id) AS items,
     (SELECT COALESCE(sum(amount), 0) FROM payments WHERE order_id = o.id) AS paid,
@@ -430,9 +442,9 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let days = fmt(or(num(at(&settings(db).await?, "inactive_days")), 90.0));
             let inactive = format!("(c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => {days}))");
             let rows = db.rows(&format!(
-                "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.addresses, c.zone_id, c.canister_count, c.last_order_at, b.debt, {PRICES}
+                "SELECT c.id, c.name, c.phone, c.phone_names, c.address, c.address_url, c.addresses, c.zone_id, c.canister_count, c.last_order_at, b.debt, {PRICES}
                  FROM customers c JOIN customer_balance b ON b.customer_id = c.id
-                 WHERE c.active AND ($1 = '' OR c.name ILIKE $2 OR c.phone ILIKE $6 OR c.id::text = $1)
+                 WHERE c.active AND ($1 = '' OR {NAME_HIT} OR c.phone ILIKE $6 OR c.id::text = $1)
                    AND ($3::int[] IS NULL OR c.zone_id = ANY($3::int[])) AND {m7}
                    AND ($4 <> 'debt' OR b.debt > 0) AND ($4 <> 'paid' OR b.debt <= 0) AND ($4 <> 'inactive' OR {inactive}) AND ($4 <> 'incomplete' OR {INCOMPLETE})
                  ORDER BY {} LIMIT 50 OFFSET $5::int", if filter == "debt" { "b.debt DESC" } else { "c.name" }, m7 = mine(7)),
@@ -459,9 +471,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             need(!debt.is_nan(), "Borc məbləği səhvdir")?;
             let zone = body_zone(db, b, &f.address, &f.address_url).await?;
             let extra = extra_addrs(db, b).await?;
-            let r = db.row("INSERT INTO customers (name, phone, address, address_url, note, canister_count, zone_id, opening_debt, addresses)
-                    VALUES ($1,$2,$3,$4,$5,$6::int,$7::int,$8::numeric,COALESCE($9::jsonb, '[]')) RETURNING id, zone_id",
-                p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, debt, extra]).await?.unwrap_or(Value::Null);
+            let names = phone_names(b, &f.phone);
+            let r = db.row("INSERT INTO customers (name, phone, address, address_url, note, canister_count, zone_id, opening_debt, addresses, phone_names)
+                    VALUES ($1,$2,$3,$4,$5,$6::int,$7::int,$8::numeric,COALESCE($9::jsonb, '[]'),COALESCE($10::jsonb, '{}')) RETURNING id, zone_id",
+                p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, debt, extra, names]).await?.unwrap_or(Value::Null);
             refresh_coords(db, s(&r["id"])).await?;
             set_repeat(db, b, s(&r["id"])).await?;
             r
@@ -479,9 +492,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let zone = body_zone(db, b, &f.address, &f.address_url).await?;
             let extra = extra_addrs(db, b).await?;
             set_repeat(db, b, Some(c.id.clone())).await?;
+            let names = phone_names(b, &f.phone);
             // xəritə keçidi yalnız açıq-aşkar göndəriləndə dəyişir (sahəsiz sorğu onu silməsin)
-            match db.row("UPDATE customers SET name=$1, phone=$2, address=$3, address_url=CASE WHEN $10::bool THEN $4 ELSE address_url END, note=$5, canister_count=$6::int, zone_id=$7::int, addresses=COALESCE($9::jsonb, addresses), updated_at=now()
-                          WHERE id=$8::bigint RETURNING id", p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, &c.id, extra, b.get("address_url").is_some()]).await? {
+            match db.row("UPDATE customers SET name=$1, phone=$2, address=$3, address_url=CASE WHEN $10::bool THEN $4 ELSE address_url END, note=$5, canister_count=$6::int, zone_id=$7::int, addresses=COALESCE($9::jsonb, addresses), phone_names=COALESCE($11::jsonb, phone_names), updated_at=now()
+                          WHERE id=$8::bigint RETURNING id", p![f.name, f.phone, f.address, f.address_url, f.note, f.canisters, zone, &c.id, extra, b.get("address_url").is_some(), names]).await? {
                 Some(r) => { refresh_coords(db, Some(c.id.clone())).await?; r }
                 None => return err(404, "Müştəri tapılmadı"),
             }
@@ -546,7 +560,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         "GET /api/sync" => {
             let (at_, days) = (crate::db::now_iso(), or(num(at(&settings(db).await?, "inactive_days")), 90.0));
             let customers = if can(u, "customers") { db.rows(&format!(
-                "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.addresses, c.note, c.zone_id, c.canister_count, c.last_order_at, c.updated_at, b.debt, {PRICES}
+                "SELECT c.id, c.name, c.phone, c.phone_names, c.address, c.address_url, c.addresses, c.note, c.zone_id, c.canister_count, c.last_order_at, c.updated_at, b.debt, {PRICES}
                  FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active AND {} ORDER BY c.name", mine(1)),
                 p![driver_scope(u)]).await? } else { vec![] };
             let orders = if can(u, "orders") || can(u, "deliver") { db.rows(&format!(
@@ -568,7 +582,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             if !q.is_empty() { // axtarış: bütün günlər (və ya seçilmiş aralıq) üzrə ad, telefon, ünvan və ya sifariş nömrəsi, ən yenisi əvvəl
                 let driver = if can(u, "orders") { None } else { uid };
                 return Ok(db.rows(&format!("{ORDER_SELECT} WHERE ($1::uuid IS NULL OR o.driver_id = $1::uuid)
-                    AND (c.name ILIKE $2 OR ($3::text IS NOT NULL AND c.phone ILIKE $3) OR COALESCE(o.address, c.address) ILIKE $2 OR o.id::text = $4 OR c.id::text = $4)
+                    AND ({NAME_HIT} OR ($3::text IS NOT NULL AND c.phone ILIKE $3) OR COALESCE(o.address, c.address) ILIKE $2 OR o.id::text = $4 OR c.id::text = $4)
                     AND ($5::date IS NULL OR o.plan_date BETWEEN $5::date AND $6::date)
                     ORDER BY o.id::text = $4 DESC, c.id::text = $4 DESC, o.plan_date DESC, o.id DESC LIMIT 500"),
                     // qısa rəqəm (sifariş nömrəsi) telefonların içində axtarılmır; nömrə uyğunluğu əvvəldə
@@ -895,7 +909,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let locked = { let mut m = app.call_locks.lock().unwrap(); m.retain(|_, (_, at)| now_ms() - *at < 600_000);
                 format!("{{{}}}", m.iter().filter(|(_, (who, _))| *who != me).map(|(id, _)| id.to_string()).collect::<Vec<_>>().join(",")) };
             let customer = db.row(&format!(
-                "SELECT c.id, c.name, c.phone, c.address, c.address_url, c.addresses, c.zone_id, c.canister_count, c.last_order_at, b.debt, {PRICES}
+                "SELECT c.id, c.name, c.phone, c.phone_names, c.address, c.address_url, c.addresses, c.zone_id, c.canister_count, c.last_order_at, b.debt, {PRICES}
                  FROM customers c JOIN customer_balance b ON b.customer_id = c.id
                  WHERE c.active AND COALESCE(c.phone, '') <> ''
                    AND (c.last_order_at IS NULL OR c.last_order_at < now() - make_interval(days => $1::int))
@@ -1126,7 +1140,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             for t in ["orders", "payments", "calls"] { db.exec(&format!("UPDATE {t} SET customer_id = $1::bigint WHERE customer_id = $2::bigint"), p![keep.clone(), gone.clone()]).await?; }
             db.exec("INSERT INTO customer_prices (customer_id, product_id, price) SELECT $1::bigint, product_id, price FROM customer_prices WHERE customer_id = $2::bigint ON CONFLICT DO NOTHING", p![keep.clone(), gone.clone()]).await?;
             db.exec("DELETE FROM customer_prices WHERE customer_id = $1::bigint", p![gone.clone()]).await?;
-            db.exec("UPDATE customers k SET phone = $2, addresses = $3::jsonb, note = $4, canister_count = k.canister_count + f.canister_count, opening_debt = k.opening_debt + f.opening_debt,
+            db.exec("UPDATE customers k SET phone = $2, phone_names = f.phone_names || k.phone_names, addresses = $3::jsonb, note = $4, canister_count = k.canister_count + f.canister_count, opening_debt = k.opening_debt + f.opening_debt,
                        last_order_at = GREATEST(k.last_order_at, f.last_order_at), address = CASE WHEN $6::bool THEN f.address ELSE k.address END,
                        address_url = CASE WHEN $6::bool THEN f.address_url ELSE COALESCE(NULLIF(k.address_url, ''), CASE WHEN f.address = k.address THEN f.address_url END) END,
                        zone_id = COALESCE(k.zone_id, f.zone_id), repeat_days = COALESCE(k.repeat_days, f.repeat_days), repeat_qty = COALESCE(k.repeat_qty, f.repeat_qty), updated_at = now()
@@ -1438,7 +1452,7 @@ pub async fn snapshot(app: &App, name: &str, id: &str) -> Value {
         "DELETE /api/expenses/:id" | "PUT /api/expenses/:id" => "SELECT to_jsonb(t) AS j FROM expenses t WHERE id::text = $1".into(),
         "DELETE /api/staff/:id" => "SELECT jsonb_build_object('name', name, 'login', login, 'role', role) AS j FROM staff t WHERE id::text = $1".into(),
         "PUT /api/orders/:id" => "SELECT jsonb_build_object('status', status, 'total_amount', total_amount, 'driver_id', driver_id, 'address', address, 'address_url', address_url) AS j FROM orders t WHERE id::text = $1".into(),
-        "PUT /api/customers/:id" => "SELECT jsonb_build_object('name', name, 'phone', phone, 'address', address, 'address_url', address_url, 'canister_count', canister_count, 'zone_id', zone_id) AS j FROM customers t WHERE id::text = $1".into(),
+        "PUT /api/customers/:id" => "SELECT jsonb_build_object('name', name, 'phone', phone, 'phone_names', phone_names, 'address', address, 'address_url', address_url, 'canister_count', canister_count, 'zone_id', zone_id) AS j FROM customers t WHERE id::text = $1".into(),
         "PUT /api/products/:id" => "SELECT jsonb_build_object('name', name, 'price', price) AS j FROM products t WHERE id::text = $1".into(),
         _ => return Value::Null,
     };

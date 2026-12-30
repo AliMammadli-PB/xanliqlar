@@ -189,5 +189,16 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
   const az = await ok(admin, 'POST', 'customers', { name: 'Avto Zona', phone: '0557770124', address: 'Nərimanov, Sınaq 4', addresses: [{ address: 'Yasamal, Sınaq 5' }] });
   const zoneOf = async x => (await ok(admin, 'GET', 'orders/' + (await ok(admin, 'POST', 'orders', { customer_id: az.id, plan_date: today, zone_id: null, items: [{ product_id: prod.id, qty: 1 }], ...x })).id)).zone_id;
   assert.equal(await zoneOf({}), zone.id); assert.equal(await zoneOf({ address_n: 1 }), boot.zones.find(z => z.name === 'Yasamal').id);
+  // Əlavə nömrənin adı: nömrəyə bağlıdır, axtarışda tapılır, köhnə versiyanın (adsız) sorğusu onu silmir, artıq olmayan nömrənin adı saxlanmır
+  const pn = await ok(admin, 'POST', 'customers', { name: 'İki Nömrəli', phone: '0557770125, 0557770126', phone_names: { '055 777 01 26': ' Aygün Qonşu ', '0500000000': 'Yad' }, address: 'Sınaq 6' });
+  const names = async () => (await ok(admin, 'GET', 'customers/' + pn.id)).phone_names, base = { name: 'İki Nömrəli', address: 'Sınaq 6' };
+  assert.deepEqual(await names(), { 994557770126: 'Aygün Qonşu' });
+  assert.deepEqual((await ok(admin, 'GET', 'customers?q=' + encodeURIComponent('aygün qon'))).rows.map(r => r.id), [pn.id]);
+  await ok(admin, 'POST', 'orders', { customer_id: pn.id, plan_date: today, items: [{ product_id: prod.id, qty: 1 }] });
+  assert.equal((await ok(admin, 'GET', 'orders?q=' + encodeURIComponent('Aygün Qonşu')))[0].phone_names['994557770126'], 'Aygün Qonşu');
+  await ok(admin, 'PUT', 'customers/' + pn.id, { ...base, phone: '0557770125, 0557770126' }); assert.deepEqual(await names(), { 994557770126: 'Aygün Qonşu' });
+  const pm = await ok(admin, 'POST', 'customers', { name: 'İkinci Kart', phone: '0557770125, 0557770127', phone_names: { '0557770127': 'Rauf' } });
+  await ok(admin, 'POST', `customers/${pn.id}/merge`, { from: pm.id }); assert.deepEqual(await names(), { 994557770126: 'Aygün Qonşu', 994557770127: 'Rauf' });
+  await ok(admin, 'PUT', 'customers/' + pn.id, { ...base, phone: '0557770125', phone_names: {} }); assert.deepEqual(await names(), {});
   console.log('BÜTÜN YOXLAMALAR KEÇDİ');
 })().catch(e => { console.error('XƏTA:', e.message); process.exit(1); });

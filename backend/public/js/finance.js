@@ -24,7 +24,7 @@ views.calls = async (one, current) => {
     a: {
       skip: () => { CL.skip++; CL.talked = null; CL.result = ''; render(); },
       talked: v => { CL.talked = +v; render(); }, result: v => { CL.result = v; render(); },
-      order: () => go('newOrder', { customer: c }), call: () => callMenu(c.phone),
+      order: () => go('newOrder', { customer: c }), call: () => callMenu(c.phone, c.phone_names),
       save: (_, el) => busy(el, async () => {
         if (CL.talked == null) return toast('Danışıldı / danışılmadı seçin');
         await send('POST', 'calls', { customer_id: c.id, talked: !!CL.talked, result: CL.result, note: val('cnote') });

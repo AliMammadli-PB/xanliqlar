@@ -85,13 +85,13 @@ function localGet(path) {
   const snap = kv.get('snap');
   if (!snap || !S.boot) return null;
   const [p, query] = path.split('?'), qs = new URLSearchParams(query || ''), seg = p.split('/');
-  const s = lower(qs.get('q')).trim(), sd = /^[\d\s+()-]{3,}$/.test(s) ? intl(s).replace(/^994(?=\d{7})/, '') : s, hasPhone = x => lower(x.phone).replace(/\s/g, '').includes(sd);
+  const s = lower(qs.get('q')).trim(), sd = /^[\d\s+()-]{3,}$/.test(s) ? intl(s).replace(/^994(?=\d{7})/, '') : s, hasPhone = x => lower(x.phone).replace(/\s/g, '').includes(sd), hasName = x => Object.values(x.phone_names || {}).some(n => lower(n).includes(s));
   const scope = +qs.get('zone') ? [+qs.get('zone')] : null; // sürücünün nüsxəsində onsuz da yalnız öz müştəriləri var
   if (p === 'customers') {
     const filter = qs.get('filter') || '', limit = Date.now() - snap.inactive_days * 864e5;
     const inactive = c => !c.last_order_at || new Date(c.last_order_at) < limit;
     const zoned = snap.customers.filter(c => !scope || scope.includes(c.zone_id));
-    const rows = zoned.filter(c => (!s || lower(c.name).includes(s) || hasPhone(c) || String(c.id) === s)
+    const rows = zoned.filter(c => (!s || lower(c.name).includes(s) || hasName(c) || hasPhone(c) || String(c.id) === s)
       && (filter !== 'incomplete' || !c.phone || !c.address || !c.zone_id || !c.address_url) && (filter !== 'debt' || c.debt > 0) && (filter !== 'paid' || c.debt <= 0) && (filter !== 'inactive' || inactive(c)));
     rows.sort(filter === 'debt' ? (a, b) => b.debt - a.debt : (a, b) => a.name.localeCompare(b.name, 'az'));
     const off = +qs.get('offset') || 0;
@@ -109,7 +109,7 @@ function localGet(path) {
   if (p === 'orders') {
     const from = qs.get('from'), to = qs.get('to') || from, driver = qs.get('driver');
     const rows = snap.orders.filter(o => (from ? o.plan_date >= from && o.plan_date <= to : s) && (!driver || o.driver_id === driver) && (!+qs.get('zone') || o.zone_id === +qs.get('zone'))
-      && (!s || lower(o.customer_name).includes(s) || (s.replace(/\D/g, '').length >= 5 && hasPhone(o)) || lower(o.address).includes(s) || String(o.id) === s || String(o.customer_id) === s));
+      && (!s || lower(o.customer_name).includes(s) || hasName(o) || (s.replace(/\D/g, '').length >= 5 && hasPhone(o)) || lower(o.address).includes(s) || String(o.id) === s || String(o.customer_id) === s));
     return s ? rows.sort((a, b) => b.plan_date.localeCompare(a.plan_date)) : rows;
   }
   if (seg[0] === 'orders' && seg[1]) return snap.orders.find(o => o.id === +seg[1]) || null;
@@ -177,7 +177,7 @@ function applyLocal(op) {
     const items = b.items.map(i => { const p = S.boot.products.find(x => x.id === i.product_id); return { product_id: p.id, name: p.name, qty: i.qty, unit_price: +(i.unit_price ?? c.prices?.[p.id] ?? p.price), is_canister: p.is_canister }; });
     const driverId = b.driver_id || (U().role === 'driver' ? U().id : null);
     snap.orders.push({ id: +op.tmp, customer_id: c.id, driver_id: driverId, zone_id: +b.zone_id || c.addresses?.[b.address_n - 1]?.zone_id || c.zone_id, plan_date: b.plan_date, status: 'pending',
-      deposit: +b.deposit || 0, deposit_amount: (+b.deposit || 0) * (+S.boot.settings.canister_price || 15), total_amount: round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0) + (+b.deposit || 0) * (+S.boot.settings.canister_price || 15)), note: b.note || null, completed_at: null, customer_name: c.name, phone: c.phone,
+      deposit: +b.deposit || 0, deposit_amount: (+b.deposit || 0) * (+S.boot.settings.canister_price || 15), total_amount: round2(items.reduce((s, i) => s + i.qty * i.unit_price, 0) + (+b.deposit || 0) * (+S.boot.settings.canister_price || 15)), note: b.note || null, completed_at: null, customer_name: c.name, phone: c.phone, phone_names: c.phone_names,
       address: b.address || (b.address_n ? c.addresses?.[b.address_n - 1]?.address : c.address), address_url: b.address ? b.address_url : b.address_n ? c.addresses?.[b.address_n - 1]?.address_url : c.address_url, canister_count: c.canister_count, debt: c.debt,
       driver_name: S.boot.drivers.find(d => d.id === driverId)?.name || (driverId === U().id ? U().name : null), items, paid: +b.paid || 0, pickup: !!b.pickup, local: true });
     if (+b.paid) { c.debt = round2(+c.debt - +b.paid); debtTo(c); cash('in', c.name, b.method || 'cash', +b.paid, b.method !== 'transfer'); }
@@ -205,12 +205,12 @@ function applyLocal(op) {
     op.label = 'Yeni müştəri · ' + b.name;
     if (!snap) return;
     op.tmp = String(tempId());
-    snap.customers.push({ id: +op.tmp, name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, addresses: b.addresses || [], note: b.note, zone_id: +b.zone_id || null,
+    snap.customers.push({ id: +op.tmp, name: b.name, phone: b.phone, phone_names: b.phone_names || {}, address: b.address, address_url: b.address_url, addresses: b.addresses || [], note: b.note, zone_id: +b.zone_id || null,
       canister_count: +b.canister_count || 0, last_order_at: null, updated_at: now, debt: +b.opening_debt || 0, local: true });
   } else if ((m = /^customers\/(-?\d+)$/.exec(op.path)) && op.method === 'PUT') {
     const c = cust(m[1]);
     op.label = 'Müştəri dəyişikliyi · ' + b.name;
-    if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, ...(b.addresses ? { addresses: b.addresses } : {}), note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0, ...('repeat_days' in b ? { repeat_days: +b.repeat_days || null, repeat_qty: +b.repeat_qty || null } : {}) });
+    if (c) Object.assign(c, { name: b.name, phone: b.phone, address: b.address, address_url: b.address_url, ...(b.addresses ? { addresses: b.addresses } : {}), ...(b.phone_names ? { phone_names: b.phone_names } : {}), note: b.note, zone_id: +b.zone_id || c.zone_id, canister_count: +b.canister_count || 0, ...('repeat_days' in b ? { repeat_days: +b.repeat_days || null, repeat_qty: +b.repeat_qty || null } : {}) });
   } else if (op.method === 'POST' && op.path === 'stock') {
     op.label = `Anbar · ${b.kind === 'in' ? 'mal qəbulu' : b.kind === 'adjust' ? 'sayım' : b.kind === 'load' ? `${S.boot.drivers.find(d => d.id === b.driver_id)?.name || 'sürücü'} ${b.qty < 0 ? 'götürdü' : 'qaytardı'}` : 'boş bidon'} · ${Math.abs(b.qty)}`;
   } else if ((m = /^orders\/(-?\d+)$/.exec(op.path)) && op.method === 'PUT') { // çatdırmadan əvvəl dəyişən say / ünvan

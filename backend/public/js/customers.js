@@ -60,7 +60,7 @@ views.customer = async (id, current) => {
         <div class="st"><div class="l">${ic('box', 'sm')}Sifariş sayı</div><div class="n num">${c.orders.length}${c.orders.length >= 20 ? '+' : ''}</div></div>
       </div>
       <div class="info">
-        ${phones(c.phone).map((p, i) => `<button type="button" data-act="copy" data-arg="${esc(p)}">${ic('phone', 'sm')}<div><small>Telefon${i ? ' ' + (i + 1) : ''}</small><span class="num">${esc(ph(p))}</span></div></button>`).join('')}
+        ${phones(c.phone).map((p, i) => `<button type="button" data-act="copy" data-arg="${esc(p)}">${ic('phone', 'sm')}<div><small>Telefon${i ? ' ' + (i + 1) : ''}${pname(c.phone_names, p) ? ' · ' + esc(pname(c.phone_names, p)) : ''}</small><span class="num">${esc(ph(p))}</span></div></button>`).join('')}
         ${[{ address: c.address, address_url: c.address_url }, ...(c.addresses || [])].map((a, i, all) => `<a href="${esc(mapUrl(a))}" target="_blank" rel="noopener">${ic('pin', 'sm')}<div><small>Ünvan${all.length > 1 ? ' ' + (i + 1) : ''}</small>${esc(a.address || 'Ünvan yazılmayıb')}</div></a>`).join('')}
         ${c.note ? `<div>${ic('note', 'sm')}<div><small>Qeyd</small>${esc(c.note)}</div></div>` : ''}
         ${+c.deposit_count ? `<div>${ic('drop', 'sm')}<div><small>Girovlu bidon</small>${c.deposit_count} bidon · ${m(c.deposit_count * (+S.boot.settings.canister_price || 15))}${can.payments ? ` <button type="button" class="tag" data-act="refund" style="border:0;font:inherit">girovu qaytar</button>` : ''}</div></div>` : ''}
@@ -77,7 +77,7 @@ views.customer = async (id, current) => {
       <div class="card list">${(c.calls || []).map(k => lrow(ic('phone', 'sm'), k.result || (k.talked ? 'Danışıldı' : 'Danışılmadı'), [tlabel(k.created_at), k.staff_name, k.note].filter(Boolean).join(' · '), '', '', '', k.talked ? 'on' : '')).join('')
         || empty('phone', 'Zəng qeydi yoxdur')}</div>` : ''}`,
     a: { refund: async () => { const n = parseInt(await askText('Neçə bidonun girovu qaytarılır?', String(c.deposit_count), 'Bidon sayı', 'inputmode="numeric"'), 10); if (!(n > 0)) return; const r = await send('POST', `customers/${c.id}/deposit-refund`, { count: n }); toast(`${m(r.amount)} kassanızdan qaytarıldı`); render(); },
-      fu: (_, el) => busy(el, async () => { const r = await get('site/customers?id=' + c.id); r.customers[0] ? await fuMenu(r.customers[0], r.settings) : toast('Müştəri tapılmadı'); }), callnote: () => go('calls', c), order: () => go('newOrder', { customer: c }), pay: () => go('pay', c), edit: () => go('custForm', c), call: () => callMenu(c.phone),
+      fu: (_, el) => busy(el, async () => { const r = await get('site/customers?id=' + c.id); r.customers[0] ? await fuMenu(r.customers[0], r.settings) : toast('Müştəri tapılmadı'); }), callnote: () => go('calls', c), order: () => go('newOrder', { customer: c }), pay: () => go('pay', c), edit: () => go('custForm', c), call: () => callMenu(c.phone, c.phone_names),
       copy: async v => { try { await navigator.clipboard.writeText(v); toast('Nömrə kopyalandı'); } catch { toast(v); } } },
   });
 };
@@ -108,16 +108,21 @@ const addrBox = a => `<div class="card xaddr" style="padding:2px 14px;margin-bot
   ${field('map', 'Xəritə keçidi', `<input class="xu" value="${esc(a?.address_url)}" placeholder="Waze və ya Google Maps linki">`)}</div>`;
 // Telefon xanaları: müştəri kartında və yeni satışda eynidir; hər nömrə öz xanasında, boş xana sayılmır
 const phField = (v, attrs = '') => field('phone', 'Telefon', `<input class="fph" value="${esc(v)}" type="tel" inputmode="tel" autocomplete="off" placeholder="50 123 45 67" ${attrs}>`);
-const phFields = (value, ro) => (phones(value).length ? phones(value) : ['']).map(p => phField(ph(p), ro ? 'readonly' : '')).join('')
+// Əlavə nömrə: altında kimə aid olduğu (ad) yazılır. Birinci nömrə müştərinin özününküdür, ona ad xanası yoxdur.
+const phExtra = (v = '', name = '', attrs = '') => `<div class="xph">${phField(v, attrs)}${field('user', 'Ad — bu nömrə kimindir', `<input class="fpn" value="${esc(name)}" maxlength="80" autocomplete="off" placeholder="Ad" ${attrs}>`)}</div>`;
+const phFields = (value, names, ro) => (phones(value).length ? phones(value) : ['']).map((p, i) => i || pname(names, p) ? phExtra(ph(p), pname(names, p), ro ? 'readonly' : '') : phField(ph(p), ro ? 'readonly' : '')).join('')
   + (ro ? '' : `<button type="button" class="btn ghost sm" id="addph" data-act="addph" style="margin-bottom:10px">${ic('plus', 'sm')}Daha bir nömrə</button>`);
-const phAdd = () => { $('#addph').insertAdjacentHTML('beforebegin', phField('')); $('#addph').previousElementSibling.querySelector('input').focus(); };
+const phAdd = () => { $('#addph').insertAdjacentHTML('beforebegin', phExtra()); $('#addph').previousElementSibling.querySelector('input').focus(); };
 const phValue = () => phones([...document.querySelectorAll('.fph')].map(i => i.value).join(',')).filter((p, i, all) => all.findIndex(x => intl(x) === intl(p)) === i).join(', ');
+const phNames = () => Object.fromEntries([...document.querySelectorAll('.xph')].map(x => [intl(phones(x.querySelector('.fph').value)[0]), x.querySelector('.fpn').value.trim()]).filter(([p, n]) => p && n));
+// ad yazılıb, nömrəsi boşdur → ad itməsin
+const phLost = () => { const x = [...document.querySelectorAll('.xph')].find(x => x.querySelector('.fpn').value.trim() && !/\d/.test(x.querySelector('.fph').value)); if (x) { x.querySelector('.fph').focus(); toast(`«${x.querySelector('.fpn').value.trim()}» üçün nömrə yazın`); } return !!x; };
 views.custForm = c => {
   page({
     title: c ? 'Müştərini redaktə et' : 'Yeni müştəri',
     body: `<h2 class="group">Məlumat</h2>
       ${field('user', 'Ad, soyad', inp('fname', c?.name, 'required'))}
-      ${phFields(c?.phone)}
+      ${phFields(c?.phone, c?.phone_names)}
       ${field('pin', 'Ünvan', inp('faddr', c?.address))}
       ${field('map', 'Xəritə keçidi', inp('furl', c?.address_url, 'placeholder="Waze və ya Google Maps linki"'))}
       ${field('pin', 'Zona', sel('fzone', zonesActive(), c?.zone_id, 'Avtomatik — ünvandan'), chev, 'auto')}
@@ -136,7 +141,8 @@ views.custForm = c => {
       deladdr: (_, el) => el.closest('.xaddr').remove(),
       addph: phAdd,
       save: (_, el) => busy(el, async () => {
-        const body = { name: val('fname'), phone: phValue(), address: val('faddr'),
+        if (phLost()) return;
+        const body = { name: val('fname'), phone: phValue(), phone_names: phNames(), address: val('faddr'),
           address_url: (/https?:\/\/\S+/.exec(val('furl')) || [val('furl')])[0], /* paylaşılan mətn bütöv yapışdırılıbsa yalnız keçid qalır */ zone_id: val('fzone') || null, canister_count: val('fcan'), note: val('fnote'), repeat_days: val('frep') || null, repeat_qty: val('frepq') || null,
           addresses: [...document.querySelectorAll('.xaddr')].map(x => ({ address: x.querySelector('.xa').value.trim(), address_url: (/https?:\/\/\S+/.exec(x.querySelector('.xu').value) || [x.querySelector('.xu').value.trim()])[0] })).filter(a => a.address),
           opening_debt: c ? undefined : val('fdebt') };

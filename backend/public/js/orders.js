@@ -204,7 +204,7 @@ views.order = o => {
       ${st === 'cancelled' && can.orders ? `<div class="row2" style="margin-top:12px"><button class="btn ghost" data-act="reopen">Bərpa et</button>${del}</div>` : ''}`,
     foot: pending && mine ? `<button class="btn primary" data-act="deliver">${ic('check', 'sm')}${o.pickup && !canisters ? 'Bidon götürüldü' : 'Çatdırıldı'}</button>` : '',
     a: {
-      call: () => callMenu(o.phone),
+      call: () => callMenu(o.phone, o.phone_names),
       photo: () => showPhoto(o).catch(e => toast(e.message)), cam: () => orderPhoto(o, 'cam').catch(e => toast(e.message)), gal: () => orderPhoto(o, 'gal').catch(e => toast(e.message)),
       // qaytarılan boş bidon ekranda yoxdur (anbar sayır): müştəridəki say dəyişəndə o da arxada uyğun dəyişir
       tot: v => { keep(); if (bidons() + +v < 0) return; if (v < 0) X.adj > 0 ? X.adj-- : X.returned++; else if (X.returned > 0) X.returned--; else X.adj++; render(); },
@@ -262,13 +262,13 @@ views.newOrder = N => {
   const useAddr = i => { const a = addrs[i] || {}; Object.assign(N, { addr: i, address: a.address || '', url: a.address_url || '', zone: '' }); }; // zona həmişə «Avtomatik» açılır, lazım olsa əl ilə seçilir
   const cphone = phones(c?.phone).map(ph).join(', ');
   if (N.filled !== (c?.id ?? 0)) { // müştəri seçiləndə (və ya dəyişəndə) xanalar kartdan dolur
-    N.filled = c?.id ?? 0; N.phone = cphone; N.can = c?.canister_count ?? 0; useAddr(0);
+    N.filled = c?.id ?? 0; N.phone = cphone; N.names = c?.phone_names || {}; N.can = c?.canister_count ?? 0; useAddr(0);
   }
   const depPrice = +S.boot.settings.canister_price || 15;
   const pr = p => priceOf(p, c, N.prices), total = () => N.pickup ? 0 : round2(prods.reduce((s, p) => s + pr(p) * (N.items[p.id] || 0), 0) + N.dep * depPrice);
   const keep = () => {
     if (!$('#ndate')) return;
-    Object.assign(N, { date: val('ndate'), note: val('nnote'), pickup: $('#npick').checked, phone: phValue(), address: val('naddr'), url: val('nurl'), can: val('ncan'), zone: val('nzone') });
+    Object.assign(N, { date: val('ndate'), note: val('nnote'), pickup: $('#npick').checked, phone: phValue(), names: phNames(), address: val('naddr'), url: val('nurl'), can: val('ncan'), zone: val('nzone') });
     if ($('#ncust')) N.name = val('ncust');
     if ($('#npaid')) N.paid = val('npaid');
     if ($('#ndriver')) N.driver = val('ndriver');
@@ -282,7 +282,7 @@ views.newOrder = N => {
           ${+c.debt > 0 ? `<p class="hint">Köhnə borc: <b class="num">${m(c.debt)}</b></p>` : ''}`
     : `${field('user', 'Müştəri', inp('ncust', N.name, `autocomplete="off" placeholder="${edit ? 'Ad və ya telefon yazın' : 'Ad, telefon və ya nömrə'}"`))}
           <div class="card list dense sale-hits" id="nhits" hidden></div><p class="hint" id="nnew" hidden></p>`}
-        ${phFields(N.phone, !edit)}
+        ${phFields(N.phone, N.names, !edit)}
       </section>
       <section class="sale-b"><h2 class="group">Məhsul</h2>
         ${N.pickup ? '<p class="hint">Sürücü ünvana gedib boş bidonları götürür; satış və məbləğ yazılmır.</p>' : prods.map(p => field('drop', `<span data-line="${p.id}"></span>`, `<b>${esc(p.name)}</b>`, `${priceBtn(p.id)}<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1" aria-label="Azalt">−</button><input class="num" data-qty="${p.id}" type="number" inputmode="numeric" min="0" max="999" value="${N.items[p.id] || 0}" aria-label="${esc(p.name)} — miqdar"><button type="button" data-act="qty" data-arg="${p.id}:1" aria-label="Artır">+</button></span>`)).join('')}
@@ -315,6 +315,7 @@ views.newOrder = N => {
       dep: v => { N.dep = Math.max(0, Math.min(50, N.dep + +v)); $('#ndep').textContent = N.dep; paint(); },
       qty: v => { const [id, d] = v.split(':'), i = $(`[data-qty="${id}"]`); i.value = N.items[id] = Math.max(0, Math.min(999, (N.items[id] || 0) + +d)); paint(); },
       create: (_, el) => busy(el, async () => {
+        if (phLost()) return;
         keep();
         const items = N.pickup ? [] : Object.entries(N.items).filter(([, q]) => q > 0).map(([product_id, qty]) => ({ product_id: +product_id, qty, ...(N.prices[product_id] !== undefined ? { unit_price: N.prices[product_id] } : {}) }));
         if (!items.length && !N.pickup) return toast('Məhsul sayı 0-dır');
@@ -330,13 +331,15 @@ views.newOrder = N => {
           for (const p of phones(N.phone)) if (same = (await get('customers?q=' + encodeURIComponent(p))).rows[0]) break;
           if (same && await ask('Bu nömrə artıq var', `${same.name} · ${phs(same.phone)}. Satış bu müştəriyə yazılsın?`, 'Bu müştərini seç')) { N.customer = same; N.prices = {}; return render(); }
           if (same) return toast('Nömrəni dəyişin və ya müştərini siyahıdan seçin');
-          const body = { name: N.name, phone: N.phone, address: N.address, address_url: url, zone_id: N.zone || null, canister_count: can, note: '', addresses: [], opening_debt: 0 };
+          const body = { name: N.name, phone: N.phone, phone_names: N.names, address: N.address, address_url: url, zone_id: N.zone || null, canister_count: can, note: '', addresses: [], opening_debt: 0 };
           const r = await send('POST', 'customers', body, true), id = r.id ?? kv.get('snap')?.customers.findLast(x => x.local && x.name === body.name)?.id;
           if (!id) { toast('Müştəri yaradıldı, satış üçün onu siyahıdan seçin'); return; }
           cu = N.customer = { ...body, id, zone_id: r.zone_id ?? (+body.zone_id || null), debt: 0 }; N.filled = id; N.addr = 0; own = true; // satış alınmasa təkrar basanda müştəri ikinci dəfə yaranmır
         } else if (edit) {
           const ch = {};
           if (N.phone !== cphone) ch.phone = N.phone;
+          const flat = x => JSON.stringify(Object.entries(x || {}).sort());
+          if (flat(N.names) !== flat(c.phone_names)) ch.phone_names = N.names;
           if (can !== (c.canister_count ?? 0)) ch.canister_count = can;
           // seçilmiş ünvan (əsas və ya əlavə) kartda dəyişir; boşaldılmış xana kartdakı ünvanı, mətn dəyişməyibsə keçidi də silmir
           const old = addrs[N.addr || 0] || {}, adr = N.address || old.address || '', link = url || (adr === (old.address || '') ? old.address_url || '' : '');
