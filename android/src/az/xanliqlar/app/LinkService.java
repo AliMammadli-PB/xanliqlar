@@ -165,6 +165,7 @@ public class LinkService extends Service implements Runnable {
                 if (wait > 0) Thread.sleep(wait * 1000L);
                 String token = Session.get(this, "token");
                 String body = token.isEmpty() ? null : fetch("api/rtc/poll?ch=bg", token, 75000);   // server ən çox 55 san saxlayır
+                if (!token.isEmpty() && !token.equals(Session.get(this, "token"))) { seeded = false; continue; }   // gözləyərkən hesab dəyişib: əvvəlki adamın hadisəsi yenisinə düşməsin
                 if (body == null) { stopSelf(); return; }   // çıxış edilib və ya sessiya bitib
                 wait = 0;
                 if (!seeded) { seeded = true; if (!getSharedPreferences("bg", MODE_PRIVATE).contains("seen")) notices(token); }

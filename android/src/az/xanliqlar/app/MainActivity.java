@@ -324,6 +324,10 @@ public class MainActivity extends Activity {
         /** Şifrələnmiş anbar (Session). Giriş açarı dəyişəndə arxa fon xidməti başlayır və ya dayanır. */
         @JavascriptInterface
         public void secureSet(String name, String value) {
+            if ("token".equals(name) && !Session.get(MainActivity.this, name).equals(value == null ? "" : value)) {   // hesab dəyişir: əvvəlki adamın bildirişləri ekrandan və yaddaşdan silinir
+                getSharedPreferences("bg", MODE_PRIVATE).edit().remove("seen").remove("hours").apply();
+                ((android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancelAll();
+            }
             Session.set(MainActivity.this, name, value);
             if (!"token".equals(name)) return;
             LinkService.sync(MainActivity.this);

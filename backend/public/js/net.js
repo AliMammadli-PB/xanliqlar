@@ -95,7 +95,7 @@ function localGet(path) {
       && (filter !== 'incomplete' || !c.phone || !c.address || !c.zone_id || !c.address_url) && (filter !== 'debt' || c.debt > 0) && (filter !== 'paid' || c.debt <= 0) && (filter !== 'inactive' || inactive(c)));
     rows.sort(filter === 'debt' ? (a, b) => b.debt - a.debt : (a, b) => a.name.localeCompare(b.name, 'az'));
     const off = +qs.get('offset') || 0;
-    return { rows: rows.slice(off, off + 50), counts: { total: zoned.length, debt: zoned.filter(c => c.debt > 0).length, inactive: zoned.filter(inactive).length, incomplete: zoned.filter(c => !c.phone || !c.address || !c.zone_id || !c.address_url).length } };
+    return { rows: rows.slice(off, off + (+qs.get('limit') || 50)), counts: { total: zoned.length, debt: zoned.filter(c => c.debt > 0).length, inactive: zoned.filter(inactive).length, incomplete: zoned.filter(c => !c.phone || !c.address || !c.zone_id || !c.address_url).length } };
   }
   if (seg[0] === 'customers' && seg[1]) {
     const c = snap.customers.find(x => x.id === +seg[1]);
@@ -221,6 +221,7 @@ function applyLocal(op) {
       o.items = b.items.map(i => { const p = S.boot.products.find(x => x.id === i.product_id), old = o.items.find(x => x.product_id === i.product_id); return { product_id: p.id, name: p.name, qty: i.qty, unit_price: +(i.unit_price ?? old?.unit_price ?? cust(o.customer_id)?.prices?.[p.id] ?? p.price), is_canister: p.is_canister }; });
       o.total_amount = round2(o.items.reduce((s, i) => s + i.qty * i.unit_price, 0));
     }
+    if (b.note !== undefined) o.note = b.note;
     if (b.address !== undefined) Object.assign(o, { address: b.address || o.address, address_url: b.address_url });
     if (b.plan_date) o.plan_date = b.plan_date;
   } else op.label = `${op.method} ${op.path}`;
@@ -281,7 +282,9 @@ function liveRefresh() {
   if (!S.token || !S.boot || document.hidden || !LIVE.has(currentView().name)) return;
   clearTimeout(liveRefresh.t);
   if (currentView().name === 'orders' && OV.from && OV.len > 500) return; // geniş aralıq hər dəyişiklikdə yenidən yüklənmir; açanda və geri qayıdanda təzələnir
-  if (document.activeElement?.id === 'cq') { const v = renderVersion; return void loadCustomers(false, () => v === renderVersion).catch(() => {}); } // axtarış açıqdır → yalnız siyahı
+  // barmaqla sürüşdürərkən və ya «Daha çox» yüklənərkən siyahıya toxunma
+  if (Date.now() - lastScroll < 1500 || $('#app .list .busy')) { liveRefresh.t = setTimeout(liveRefresh, 1500); return; }
+  if (currentView().name === 'customers' && $('#clist')) { const v = renderVersion; return void loadCustomers(false, () => v === renderVersion).catch(() => {}); } // müştərilər: yalnız siyahı yenilənir, yer itmir
   if (document.querySelector('dialog[open]') || document.activeElement?.matches('input, select, textarea')) { liveRefresh.t = setTimeout(liveRefresh, 3000); return; } // yazını pozma — sonra yenilə
   render();
 }
@@ -289,7 +292,7 @@ function liveRefresh() {
 async function liveOrder() {
   const v = currentView(), o = v.arg;
   if (v.name !== 'order' || !(o?.id > 0) || netOff()) return;
-  const key = x => JSON.stringify([x.status, x.plan_date, x.driver_id, x.total_amount, x.paid, x.address]);
+  const key = x => JSON.stringify([x.status, x.plan_date, x.driver_id, x.total_amount, x.paid, x.address, x.note]);
   try {
     const n = await http('GET', 'orders/' + o.id);
     if (currentView() !== v || key(n) === key(o)) return;

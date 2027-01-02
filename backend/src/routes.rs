@@ -468,8 +468,9 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                  WHERE c.active AND ($1 = '' OR {NAME_HIT} OR c.phone ILIKE $6 OR c.id::text = $1)
                    AND ($3::int[] IS NULL OR c.zone_id = ANY($3::int[])) AND {m7}
                    AND ($4 <> 'debt' OR b.debt > 0) AND ($4 <> 'paid' OR b.debt <= 0) AND ($4 <> 'inactive' OR {inactive}) AND ($4 <> 'incomplete' OR {INCOMPLETE})
-                 ORDER BY {} LIMIT 50 OFFSET $5::int", if filter == "debt" { "b.debt DESC" } else { "c.name" }, m7 = mine(7)),
-                p![&q, format!("%{q}%"), zone.clone(), filter, or(num_s(c.q("offset")), 0.0), phone_like(&q), drv.clone()]).await?;
+                 ORDER BY {}, c.id LIMIT $8::int OFFSET $5::int", if filter == "debt" { "b.debt DESC" } else { "c.name" }, m7 = mine(7)),
+                p![&q, format!("%{q}%"), zone.clone(), filter, or(num_s(c.q("offset")), 0.0), phone_like(&q), drv.clone(),
+                   parse_int(&json!(c.q("limit"))).unwrap_or(50).clamp(1, 5000).to_string()]).await?; // açıq siyahı yenilənəndə artıq yüklənmiş sətirlər bir dəfəyə gəlir
             let counts = db.row(&format!(
                 "SELECT count(*)::int AS total, count(*) FILTER (WHERE b.debt > 0)::int AS debt, count(*) FILTER (WHERE {inactive})::int AS inactive, count(*) FILTER (WHERE {INCOMPLETE})::int AS incomplete
                  FROM customers c JOIN customer_balance b ON b.customer_id = c.id WHERE c.active AND ($1::int[] IS NULL OR c.zone_id = ANY($1::int[])) AND {}", mine(2)), p![zone, drv]).await?;
@@ -702,6 +703,10 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
             let date = if is_date(at(b, "plan_date")) { s(at(b, "plan_date")) } else { s(&o["plan_date"]) };
             let driver = match b.get("driver_id").filter(|_| admin) { Some(d) => s(d).filter(|_| is_uuid(d)), None => s(&o["driver_id"]) };
             db.exec("UPDATE orders SET status=$1, plan_date=$2::date, driver_id=$3::uuid WHERE id=$4::bigint", p![status, date, driver, id.clone()]).await?;
+            if let Some(n) = b.get("note") {
+                need(text(n).chars().count() <= 2000, "Qeyd çox uzundur")?;
+                db.exec("UPDATE orders SET note = $1 WHERE id = $2::bigint", p![opt_text(n), id.clone()]).await?;
+            }
             // Ünvan və xəritə keçidi: yalnız bu sifarişə yazılır. Mətn dəyişibsə zona yenidən ünvandan tapılır; müştərinin kartında keçid boşdursa ora da düşür.
             if b.get("address").is_some() || b.get("address_url").is_some() {
                 let cur = db.row("SELECT COALESCE(o.address, c.address, '') AS address, o.address IS NULL AS own, COALESCE(c.address_url, '') AS card_url, COALESCE(CASE WHEN o.address IS NULL THEN c.address_url ELSE o.address_url END, '') AS url FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id = $1::bigint", p![id.clone()]).await?.unwrap_or(Value::Null);
@@ -803,7 +808,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
                           COALESCE(o.address, c.address, '') AS address, NULL::boolean AS photo FROM payments p JOIN customers c ON c.id = p.customer_id LEFT JOIN orders o ON o.id = p.order_id WHERE p.collected_by = $1::uuid
                    UNION ALL
                    SELECT 'out', e.id, e.category, COALESCE(e.note, ''), e.amount, e.spent_at, NULL, NULL, COALESCE(e.note, ''), '',
-                          CASE WHEN e.category NOT IN ('təhvil', 'Girov qaytarma') THEN EXISTS (SELECT 1 FROM expense_photos x WHERE x.expense_id = e.id) END FROM expenses e WHERE e.staff_id = $1::uuid
+                          CASE WHEN e.category NOT IN ('təhvil', 'Girov qaytarma') THEN (CASE WHEN EXISTS (SELECT 1 FROM expense_photos x WHERE x.expense_id = e.id) THEN true WHEN e.category !~* 'maaş|avans' THEN false END) END FROM expenses e WHERE e.staff_id = $1::uuid
                  ) m WHERE $2::int IS NULL OR at::date >= current_date - $2::int ORDER BY at DESC LIMIT 3000", p![sid, days.map(|d| d.to_string())]).await?;
             merge(sum, vec![("moves", moves.into())])
         }
@@ -841,7 +846,7 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
         // Bütün işçilərin xərcləri qəbzi və yeri ilə (təhvil və avtomatik girov qaytarma xərc sayılmır)
         "GET /api/receipts" => db.rows(
-            "SELECT e.id, e.category, e.amount, COALESCE(e.note, '') AS note, e.spent_at, s.name AS staff, x.expense_id IS NOT NULL AS photo, x.lat, x.lng, x.acc, x.taken_at
+            "SELECT e.id, e.category, e.amount, COALESCE(e.note, '') AS note, e.spent_at, s.name AS staff, CASE WHEN x.expense_id IS NOT NULL THEN true WHEN e.category !~* 'maaş|avans' THEN false END AS photo, x.lat, x.lng, x.acc, x.taken_at
              FROM expenses e LEFT JOIN expense_photos x ON x.expense_id = e.id LEFT JOIN staff s ON s.id = e.staff_id
              WHERE e.category NOT IN ('təhvil', 'Girov qaytarma') AND ($1::int IS NULL OR e.spent_at::date >= current_date - $1::int) ORDER BY e.spent_at DESC LIMIT 1000",
             p![days_back(c).map(|d| d.to_string())]).await?.into(),
@@ -1129,20 +1134,21 @@ pub async fn route(app: &Arc<App>, name: &str, c: &Ctx, db: &mut Db) -> R<Value>
         }
 
         "GET /api/notifications" => {
-            let all = can(u, "orders");
-            let orders = if all || can(u, "deliver") { db.rows(
+            // Hər kəsə yalnız öz bildirişi: sifariş — təyin olunduğu sürücüyə, buraxılmış zəng — zəng edilən adama.
+            // Saytdan gələn sifariş heç kimə aid deyil, onu satış icazəsi olanlar görür.
+            let orders = db.rows(
                 "SELECT o.id, c.name, o.created_at
                  FROM orders o JOIN customers c ON c.id = o.customer_id
                  WHERE o.status <> 'cancelled' AND o.created_at >= now() - interval '3 days'
-                   AND ($1::uuid IS NULL OR o.driver_id = $1::uuid)
-                 ORDER BY o.created_at DESC, o.id DESC LIMIT 300", p![if all { None } else { uid.clone() }]).await? } else { vec![] };
+                   AND o.driver_id = $1::uuid
+                 ORDER BY o.created_at DESC, o.id DESC LIMIT 300", p![uid.clone()]).await?;
             let missed = db.rows(
                 "SELECT c.id, c.video, c.created_at, s.name
                  FROM staff_calls c JOIN staff s ON s.id = c.from_id
                  WHERE c.to_id = $1::uuid AND c.status = 'missed' AND c.created_at >= now() - interval '14 days'
                    AND (c.ended_at IS NOT NULL OR c.created_at < now() - interval '90 seconds')
                  ORDER BY c.created_at DESC LIMIT 20", p![uid]).await?;
-            let requests = if all { db.rows("SELECT id, name, created_at FROM order_requests WHERE status = 'new' AND created_at >= now() - interval '3 days' ORDER BY created_at DESC LIMIT 50", p![]).await? } else { vec![] };
+            let requests = if can(u, "orders") { db.rows("SELECT id, name, created_at FROM order_requests WHERE status = 'new' AND created_at >= now() - interval '3 days' ORDER BY created_at DESC LIMIT 50", p![]).await? } else { vec![] };
             let mut items: Vec<Value> = orders.iter().map(|o| { let id = s(&o["id"]).unwrap_or_default();
                 json!({ "key": format!("order:{id}"), "kind": "order", "id": o["id"], "label": format!("Sifariş №{id}"), "detail": o["name"], "at": o["created_at"] }) }).collect();
             items.extend(requests.iter().map(|r| json!({ "key": format!("request:{}", text(&r["id"])), "kind": "request", "label": "Saytdan sifariş", "detail": r["name"], "at": r["created_at"] })));
@@ -1508,7 +1514,7 @@ pub async fn snapshot(app: &App, name: &str, id: &str) -> Value {
         "DELETE /api/stock/:id" => "SELECT to_jsonb(t) AS j FROM stock_moves t WHERE id::text = $1".into(),
         "DELETE /api/expenses/:id" | "PUT /api/expenses/:id" => "SELECT to_jsonb(t) AS j FROM expenses t WHERE id::text = $1".into(),
         "DELETE /api/staff/:id" => "SELECT jsonb_build_object('name', name, 'login', login, 'role', role) AS j FROM staff t WHERE id::text = $1".into(),
-        "PUT /api/orders/:id" => "SELECT jsonb_build_object('status', status, 'total_amount', total_amount, 'driver_id', driver_id, 'address', address, 'address_url', address_url) AS j FROM orders t WHERE id::text = $1".into(),
+        "PUT /api/orders/:id" => "SELECT jsonb_build_object('status', status, 'total_amount', total_amount, 'note', note, 'driver_id', driver_id, 'address', address, 'address_url', address_url) AS j FROM orders t WHERE id::text = $1".into(),
         "PUT /api/customers/:id" => "SELECT jsonb_build_object('name', name, 'phone', phone, 'phone_names', phone_names, 'address', address, 'address_url', address_url, 'canister_count', canister_count, 'zone_id', zone_id) AS j FROM customers t WHERE id::text = $1".into(),
         "PUT /api/products/:id" => "SELECT jsonb_build_object('name', name, 'price', price) AS j FROM products t WHERE id::text = $1".into(),
         _ => return Value::Null,

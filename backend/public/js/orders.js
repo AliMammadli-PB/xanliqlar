@@ -11,7 +11,8 @@ const orderCard = (o, dated) => `
   <div class="order" data-act="order" data-arg="${o.id}">
     <div class="top"><div class="who">${esc(o.customer_name)} <span class="id num">${oid(o)}</span></div>${o.local ? LOCAL : ''}${BADGE[ostatus(o)]}</div>
     <div class="prod"><span>${dated === true ? `<b class="num">${dfull(o.plan_date)}</b> · ` : ''}${esc(itemsText(o))}</span><b class="num">${m(o.total_amount)}</b></div>
-    <div class="addr">${ic('pin')}<span>${esc(o.address || 'Ünvan yoxdur')}${P().orders ? ` · ${esc(o.driver_name || 'sürücü təyin edilməyib')} · ${esc(zn(o.zone_id))}` : ''}</span></div>
+    <div class="addr">${ic('pin')}<span>${esc(o.address || 'Ünvan yoxdur')}${P().orders ? ` · ${esc(o.driver_name || 'sürücü təyin edilməyib')} · ${esc(zn(o.zone_id))}` : ''}</span></div>${o.note ? `
+    <div class="addr">${ic('note')}<span>${esc(o.note)}</span></div>` : ''}
   </div>`;
 views.orders = async (_, current) => {
   if (OV.q || OV.from) return orderHistory(current);
@@ -138,10 +139,10 @@ views.order = o => {
   const st = ostatus(o), canisters = (o.items || []).filter(i => i.is_canister).reduce((s, i) => s + i.qty, 0);
   const oldDebt = round2(Math.max(0, st === 'pending' ? +o.debt + +o.paid : o.debt - o.total_amount + o.paid)); // gözləyən satışda o.paid — qabaqcadan alınan pul, borcdan artıq çıxılıb
   const X = views.order.x = views.order.x?.id === o.id ? views.order.x : { id: o.id, returned: canisters, adj: 0, method: 'cash',
-    date: o.plan_date, driver: o.driver_id || '', prices: {}, address: o.address || '', url: o.address_url || '', items: Object.fromEntries((o.items || []).map(i => [i.product_id, i.qty])) };
+    date: o.plan_date, driver: o.driver_id || '', prices: {}, address: o.address || '', url: o.address_url || '', note: o.note || '', items: Object.fromEntries((o.items || []).map(i => [i.product_id, i.qty])) };
   const pending = st === 'pending', can = P(), mine = can.deliver || can.orders;
   const prods = S.boot.products.filter(p => p.active || X.items[p.id]);
-  const keep = () => { if ($('#paid')) X.paid = $('#paid').value; if ($('#oaddr')) { X.address = $('#oaddr').value; X.url = $('#ourl').value; } if ($('#ptaken')) X.taken = $('#ptaken').value; if ($('#odate')) X.date = val('odate'); if ($('#odriver')) X.driver = val('odriver'); };
+  const keep = () => { if ($('#paid')) X.paid = $('#paid').value; if ($('#oaddr')) { X.address = $('#oaddr').value; X.url = $('#ourl').value; X.note = $('#onote').value; } if ($('#ptaken')) X.taken = $('#ptaken').value; if ($('#odate')) X.date = val('odate'); if ($('#odriver')) X.driver = val('odriver'); };
   // müştəridə qalacaq bidon: indiki + verilən − qaytarılan (+ sürücünün əl düzəlişi); qaytarılan artanda özü azalır
   const bidons = () => Math.max(0, +o.canister_count + prods.filter(p => p.is_canister).reduce((s, p) => s + (X.items[p.id] || 0), 0) - X.returned + X.adj);
   const given = () => prods.filter(p => p.is_canister).reduce((s, p) => s + (X.items[p.id] || 0), 0); // bidon götürmə sifarişində su da verilibsə, müştəridə yalnız o qalır
@@ -154,7 +155,7 @@ views.order = o => {
   const edits = () => { // yalnız dəyişən sahələr göndərilir
     const items = lines.map(i => ({ product_id: i.product_id, qty: i.qty, ...(X.prices[i.product_id] !== undefined ? { unit_price: X.prices[i.product_id] } : {}) }));
     const url = (/https?:\/\/\S+/.exec(X.url) || [X.url.trim()])[0], addr = X.address.trim();
-    return { ...(changed ? { items } : {}), ...(addr !== (o.address || '') || url !== (o.address_url || '') ? { address: addr, address_url: url } : {}) };
+    return { ...(changed ? { items } : {}), ...(addr !== (o.address || '') || url !== (o.address_url || '') ? { address: addr, address_url: url } : {}), ...(X.note.trim() !== (o.note || '') ? { note: X.note.trim() } : {}) };
   };
   const del = `<button class="btn danger" data-act="del">${ic('close', 'sm')}Sil</button>`;
   page({
@@ -164,6 +165,7 @@ views.order = o => {
         <div class="sub">${esc(o.address || 'Ünvan yoxdur')}</div>
         <div class="row2">${o.phone ? `<button type="button" class="btn tonal sm" data-act="call">${ic('phone', 'sm')}Zəng</button>` : ''}
           <a class="btn ghost sm" href="${esc(mapUrl(o))}" target="_blank" rel="noopener">${ic('map', 'sm')}Yol göstər</a></div></div>
+      ${o.note ? `<div class="card"><div class="kv"><span>Qeyd</span><b>${esc(o.note)}</b></div></div>` : ''}
       <div class="card">
         ${lines.map(i => `<div class="line"><span class="k">${esc(i.name)} × ${i.qty}</span><span class="v num">${m(i.qty * i.unit_price)}</span></div>`).join('')}${+o.deposit ? `<div class="line"><span class="k">Bidon girovu × ${o.deposit}</span><span class="v num">${m(o.deposit_amount)}</span></div>` : ''}${'' || (o.pickup ? '<div class="line"><span class="k">Satışsız tapşırıq</span><span class="v">Boş bidon götürmə</span></div>' : '')}
         ${o.pickup && st !== 'cancelled' ? `<div class="line"><span class="k">${pending ? 'Müştəridə yazılan bidon' : 'Təhvil alınan bidon'}</span><span class="v num">${(pending ? o.canister_count : o.returned) || 0}</span></div>` : ''}
@@ -176,7 +178,6 @@ views.order = o => {
           ${can.orders && o.paid_by ? `<div class="line"><span class="k">Ödənişi qəbul edən</span><span class="v">${esc(o.paid_by)}</span></div>` : ''}
           ${st === 'completed' ? `<div class="line"><span class="k">Müştəridə indi bidon</span><span class="v num">${o.canister_count}</span></div>` : ''}` : ''}
       </div>
-      ${o.note ? `<div class="card"><div class="kv"><span>Qeyd</span><b>${esc(o.note)}</b></div></div>` : ''}
       ${o.id > 0 && (mine || o.has_photo) ? `<div class="row2" style="margin:10px 0">${o.has_photo ? `<button class="btn ghost sm" data-act="photo">${ic('eye', 'sm')}Şəkli göstər</button>` : ''}
         ${mine && st !== 'cancelled' ? `<button class="btn ghost sm" data-act="cam">${ic('video', 'sm')}${o.has_photo ? 'Yeni şəkil' : 'Şəkil çək'}</button><button class="btn ghost sm" data-act="gal">${ic('dl', 'sm')}Qalereyadan</button>` : ''}</div>` : ''}
       ${pending && mine && o.pickup ? `
@@ -193,6 +194,7 @@ views.order = o => {
         <div class="seg">${[['cash', 'Nağd'], ['transfer', 'Köçürmə']].map(([k, l]) => `<button type="button" class="chip ${X.method === k ? 'on' : ''}" data-act="method" data-arg="${k}" aria-pressed="${X.method === k}">${l}</button>`).join('')}</div>
         <h2 class="group">Dəyişiklik</h2>
         ${prods.map(p => field('drop', m(pr(p)), `<b>${esc(p.name)}</b>`, `${priceBtn(p.id)}<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1">−</button><b class="num">${X.items[p.id] || 0}</b><button type="button" data-act="qty" data-arg="${p.id}:1">+</button></span>`)).join('')}
+        ${field('note', 'Qeyd', `<textarea id="onote" rows="2" maxlength="2000" placeholder="İstəyə görə">${esc(X.note)}</textarea>`)}
         ${field('cal', 'Plan günü', inp('odate', X.date, 'type="date"'))}
         ${field('pin', 'Ünvan', `<textarea id="oaddr" rows="2">${esc(X.address)}</textarea>`)}
         ${field('map', 'Ünvan linki (xəritə keçidi)', inp('ourl', X.url, 'inputmode="url" placeholder="Waze və ya Google Maps linki"'))}
@@ -283,6 +285,7 @@ views.newOrder = N => {
     : `${field('user', 'Müştəri', inp('ncust', N.name, `autocomplete="off" placeholder="${edit ? 'Ad və ya telefon yazın' : 'Ad, telefon və ya nömrə'}"`))}
           <div class="card list dense sale-hits" id="nhits" hidden></div><p class="hint" id="nnew" hidden></p>`}
         ${phFields(N.phone, N.names, !edit)}
+        ${field('note', 'Qeyd (sürücü də görür)', `<textarea id="nnote" rows="2" maxlength="2000" placeholder="İstədiyiniz sözü yazın">${esc(N.note)}</textarea>`)}
       </section>
       <section class="sale-b"><h2 class="group">Məhsul</h2>
         ${N.pickup ? '<p class="hint">Sürücü ünvana gedib boş bidonları götürür; satış və məbləğ yazılmır.</p>' : prods.map(p => field('drop', `<span data-line="${p.id}"></span>`, `<b>${esc(p.name)}</b>`, `${priceBtn(p.id)}<span class="stepper"><button type="button" data-act="qty" data-arg="${p.id}:-1" aria-label="Azalt">−</button><input class="num" data-qty="${p.id}" type="number" inputmode="numeric" min="0" max="999" value="${N.items[p.id] || 0}" aria-label="${esc(p.name)} — miqdar"><button type="button" data-act="qty" data-arg="${p.id}:1" aria-label="Artır">+</button></span>`)).join('')}
@@ -301,7 +304,6 @@ views.newOrder = N => {
         ${field('pin', 'Zona', sel('nzone', zonesActive(), N.zone, 'Avtomatik — ünvandan'), chev, 'auto')}
         ${P().orders ? field('truck', 'Sürücü', sel('ndriver', S.boot.drivers.map(d => ({ id: d.id, name: `${d.name} · ${zns(d)}` })), N.driver, 'Avtomatik (zonaya görə)'), chev, N.driver ? '' : 'auto') : ''}
         ${field('drop', 'Bidon sayı (hazırda müştəridə olan)', inp('ncan', N.can, `type="number" inputmode="numeric" min="0" ${ro}`))}
-        ${field('note', 'Qeyd', `<textarea id="nnote" rows="2" placeholder="İstəyə görə">${esc(N.note)}</textarea>`)}
       </section></div>`,
     foot: `<button class="btn primary" data-act="create">${ic('check', 'sm')}${N.pickup ? 'Tapşırığı yarat' : 'Satışı yarat'}</button>`,
     a: {
@@ -327,10 +329,14 @@ views.newOrder = N => {
           if (!N.name) return toast('Müştərini yazın');
           if (!edit) return toast('Müştərini siyahıdan seçin');
           if (!/\p{L}/u.test(N.name)) return toast('Yeni müştərinin adını yazın və ya siyahıdan seçin');
-          let same; // yazılan nömrələrdən hər hansı biri başqa müştəridədirsə
-          for (const p of phones(N.phone)) if (same = (await get('customers?q=' + encodeURIComponent(p))).rows[0]) break;
-          if (same && await ask('Bu nömrə artıq var', `${same.name} · ${phs(same.phone)}. Satış bu müştəriyə yazılsın?`, 'Bu müştərini seç')) { N.customer = same; N.prices = {}; return render(); }
-          if (same) return toast('Nömrəni dəyişin və ya müştərini siyahıdan seçin');
+          const same = new Map(); // yazılan nömrələr artıq olan müştərilər: birini seçmək və ya eyni nömrə ilə ayrıca müştəri yaratmaq olar
+          for (const p of phones(N.phone)) for (const x of (await get('customers?q=' + encodeURIComponent(p))).rows.slice(0, 8)) same.set(x.id, x);
+          if (same.size) {
+            const v = await choose('Bu nömrə artıq var', [...[...same.values()].map(x => ({ id: x.id, name: `Satışı buna yaz: ${x.name}`, sub: x.address || zn(x.zone_id), icon: 'user' })),
+              { id: 'new', name: `Ayrıca müştəri yarat: ${N.name}`, sub: 'Nömrə eyni qalır; ünvan, satış, borc və bidon ayrı yazılır', icon: 'plus' }]);
+            if (v === undefined) return;
+            if (v !== 'new') { N.customer = same.get(v); N.prices = {}; return render(); }
+          }
           const body = { name: N.name, phone: N.phone, phone_names: N.names, address: N.address, address_url: url, zone_id: N.zone || null, canister_count: can, note: '', addresses: [], opening_debt: 0 };
           const r = await send('POST', 'customers', body, true), id = r.id ?? kv.get('snap')?.customers.findLast(x => x.local && x.name === body.name)?.id;
           if (!id) { toast('Müştəri yaradıldı, satış üçün onu siyahıdan seçin'); return; }

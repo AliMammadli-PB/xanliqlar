@@ -3,16 +3,21 @@
 const CV = { q: '', filter: '', zone: '', rows: [], counts: {} };
 const debtCell = d => d > 0 ? `<span class="rt debt num">${m(d)}<small>borc</small></span>` : next;
 const custRow = c => lrow(esc(initials(c.name)), c.name, `${c.local ? 'göndərilməyib · ' : ''}${phs(c.phone) || 'telefon yoxdur'} · ${zn(c.zone_id)} · ${+c.canister_count || 0} bidon`, debtCell(c.debt), 'cust', c.id);
+const custList = () => (CV.rows.map(custRow).join('') || empty(CV.q ? 'search' : 'users', 'Müştəri tapılmadı', CV.q ? 'Adı və ya telefonu başqa cür yazıb yoxlayın.' : 'Bu süzgəcə uyğun müştəri yoxdur.', P().customers_edit && !CV.q && !CV.filter && !CV.zone ? `<button class="btn tonal sm" data-act="add">${ic('plus', 'sm')}Yeni müştəri</button>` : '')) + (CV.end || !CV.rows.length ? '' : `<div style="padding-block:10px 4px"><button class="btn ghost sm" data-act="more">Daha çox göstər</button></div>`);
+const custCounts = () => [CV.counts.total, CV.counts.debt, CV.counts.total - CV.counts.debt, CV.counts.inactive, CV.counts.incomplete];
 function fillCustomers() {
-  const el = $('#clist');
-  if (el) el.innerHTML = (CV.rows.map(custRow).join('') || empty(CV.q ? 'search' : 'users', 'Müştəri tapılmadı', CV.q ? 'Adı və ya telefonu başqa cür yazıb yoxlayın.' : 'Bu süzgəcə uyğun müştəri yoxdur.', P().customers_edit && !CV.q && !CV.filter && !CV.zone ? `<button class="btn tonal sm" data-act="add">${ic('plus', 'sm')}Yeni müştəri</button>` : '')) + (CV.end || !CV.rows.length ? '' : `<div style="padding-block:10px 4px"><button class="btn ghost sm" data-act="more">Daha çox göstər</button></div>`);
-  focusActions(el);
+  const el = $('#clist'), html = custList();
+  if (!el) return;
+  if (el.html !== html) { el.innerHTML = el.html = html; focusActions(el); }
+  document.querySelectorAll('#cseg .ct').forEach((x, i) => { x.textContent = custCounts()[i] ?? ''; });
 }
 async function loadCustomers(more, current) {
   const request = CV.request = (CV.request || 0) + 1;
-  const r = await get(`customers?q=${encodeURIComponent(CV.q)}&filter=${CV.filter}&zone=${CV.zone}&offset=${more ? CV.rows.length : 0}`);
+  // eyni siyahı yenilənəndə (canlı hadisə, geri qayıtmaq) açılmış sətirlərin hamısı qalır, ilk 50-yə qayıtmır
+  const key = `customers?q=${encodeURIComponent(CV.q)}&filter=${CV.filter}&zone=${CV.zone}`, n = !more && key === CV.key ? Math.max(50, CV.rows.length) : 50;
+  const r = await get(`${key}&offset=${more ? CV.rows.length : 0}${n > 50 ? '&limit=' + n : ''}`);
   if (!current() || request !== CV.request) return;
-  CV.rows = more ? CV.rows.concat(r.rows) : r.rows; CV.counts = r.counts; CV.end = r.rows.length < 50;
+  CV.rows = more ? CV.rows.concat(r.rows) : r.rows; CV.key = key; CV.counts = r.counts; CV.end = r.rows.length < n;
   fillCustomers();
   return true;
 }
@@ -22,14 +27,13 @@ views.customers = async (_, current) => {
   page({
     title: 'Müştərilər',
     body: `<div class="search">${ic('search', 'sm')}<input id="cq" placeholder="Ad və ya telefon axtar…" value="${esc(CV.q)}"></div>
-      <div class="seg" aria-label="Müştəri statusu">${[['', 'Hamısı', CV.counts.total], ['debt', 'Borclu', CV.counts.debt], ['paid', 'Borcsuz', CV.counts.total - CV.counts.debt], ['inactive', 'Passiv', CV.counts.inactive], ['incomplete', 'Natamam', CV.counts.incomplete]].map(([k, l, n]) => `<button type="button" class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}" aria-pressed="${CV.filter === k}"><span>${l}</span><span class="ct num">${n ?? ''}</span></button>`).join('')}</div>
+      <div class="seg" id="cseg" aria-label="Müştəri statusu">${[['', 'Hamısı'], ['debt', 'Borclu'], ['paid', 'Borcsuz'], ['inactive', 'Passiv'], ['incomplete', 'Natamam']].map(([k, l], i) => `<button type="button" class="chip ${CV.filter === k ? 'on' : ''}" data-act="filter" data-arg="${k}" aria-pressed="${CV.filter === k}"><span>${l}</span><span class="ct num">${custCounts()[i] ?? ''}</span></button>`).join('')}</div>
       ${myZones().length ? '' : `<div class="chips" style="margin-top:0">${pickChip('czone', zn(CV.zone), 'Bütün zonalar', CV.zone)}</div>`}
-      <div class="card list dense" id="clist"></div>`,
+      <div class="card list dense" id="clist">${custList()}</div>`,
     fab: P().customers_edit ? `<button class="topact" data-act="add" aria-label="Yeni müştəri">${ic('plus', 'sm')}<span>Yeni</span></button>` : '',
     a: { filter: v => { CV.filter = v; render(); }, more: (_, el) => busy(el, () => loadCustomers(true, current)), add: () => go('custForm', null), cust: id => go('customer', +id),
       czone: async () => { const v = await choose('Zona', [{ id: '', name: 'Bütün zonalar' }, ...zonesActive()], CV.zone); if (v !== undefined) { CV.zone = v; render(); } } },
   });
-  fillCustomers();
   $('#cq').oninput = e => { CV.q = e.target.value.trim(); clearTimeout(CV.t); CV.t = setTimeout(() => { if (current()) loadCustomers(false, current).catch(er => toast(er.message)); }, 300); };
 };
 

@@ -94,6 +94,7 @@ views.cash = async (_, current) => {
   });
 };
 // ── qəbz: yerində kamera ilə şəkil + telefonun yeri ─────────────────────────
+const noRcpt = c => /maaş|avans/i.test(c); // işçi öz maaşını və avansını götürəndə qəbz olmur (serverdə də eyni qayda)
 const gpsOnce = o => new Promise((ok, no) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }), no, o) : no({ code: 2 }));
 // Dəqiq yer 12 saniyəyə tapılmasa təxmini yer götürülür; icazə yoxdursa { denied }, tapılmasa {}
 const whereAmI = () => Promise.race([
@@ -132,12 +133,12 @@ views.receipts = async (_, current) => {
   if (!$('#rcall')) loading('Qəbzlər');
   const [rows] = await Promise.all([get('receipts' + (RC.days ? '?days=' + RC.days : '')), loadLeaflet().catch(e => toast(e.message))]);
   if (!current()) return;
-  const on = rows.filter(x => x.lat != null), none = rows.filter(x => !x.photo).length;
+  const on = rows.filter(x => x.lat != null), none = rows.filter(x => x.photo === false).length;
   page({
     title: 'Qəbzlər', sub: `${rows.length} xərc${none ? ` · ${none} qəbzsiz` : ''}`,
     body: `<div class="chips" style="margin-top:2px" aria-label="Dövr">${KPER.map(([k, l]) => `<button type="button" class="chip ${RC.days === k ? 'on' : ''}" data-act="days" data-arg="${k}" aria-pressed="${RC.days === k}">${l}</button>`).join('')}</div>
       <div id="rcall" class="mapframe" style="margin-top:10px"></div>
-      <div class="card list" style="margin-top:12px">${rows.map(x => lrow(ic(x.lat != null ? 'pin' : 'wallet', 'sm'), `${x.staff || 'Silinmiş işçi'} — ${x.category}`, [tlabel(x.spent_at), x.note, !x.photo ? 'qəbz yoxdur' : x.lat == null ? 'yer tapılmadı' : ''].filter(Boolean).join(' · '),
+      <div class="card list" style="margin-top:12px">${rows.map(x => lrow(ic(x.lat != null ? 'pin' : 'wallet', 'sm'), `${x.staff || 'Silinmiş işçi'} — ${x.category}`, [tlabel(x.spent_at), x.note, x.photo === false ? 'qəbz yoxdur' : x.photo && x.lat == null ? 'yer tapılmadı' : ''].filter(Boolean).join(' · '),
         `<span class="rt num">−${m(x.amount)}</span>`, x.photo ? 'rcpt' : 'edit', x.id, x.photo ? 'on' : '')).join('') || empty('wallet', 'Bu dövrdə xərc yoxdur')}</div>`,
     a: { days: v => { RC.days = v; render(); }, rcpt: id => showReceipt(id).catch(e => toast(e.message)),
       edit: id => { const x = rows.find(r => String(r.id) === id); go('expense', { edit: { id: x.id, title: x.category, amount: x.amount, sub: x.note } }); } },
@@ -169,7 +170,7 @@ views.expense = X => {
       ${field('coin', 'Məbləğ (₼)', inp('eamount', E ? E.amount : X.hand && X.balance > 0 ? X.balance : '', 'inputmode="decimal"'))}
       ${field('note', 'Qeyd', inp('enote', E ? E.sub : '', 'placeholder="İstəyə görə"'))}
       ${E || hand ? '' : `<h2 class="group">Qəbz</h2>
-      ${X.shot ? `<img src="data:image/jpeg;base64,${X.shot.data}" alt="Qəbzin şəkli" style="display:block;width:100%;max-height:260px;object-fit:contain;border-radius:12px;background:var(--sunken)"><p class="hint">${accText(X.shot)}</p>` : `<p class="hint">${P().admin ? 'İstəyə görə. ' : 'Mütləqdir. '}Şəkil yalnız kamera ilə çəkilir, çəkildiyi yer xəritədə saxlanır.</p>`}
+      ${X.shot ? `<img src="data:image/jpeg;base64,${X.shot.data}" alt="Qəbzin şəkli" style="display:block;width:100%;max-height:260px;object-fit:contain;border-radius:12px;background:var(--sunken)"><p class="hint">${accText(X.shot)}</p>` : `<p class="hint">${noRcpt(X.cat) ? 'Maaş və avansda qəbz lazım deyil. ' : P().admin ? 'İstəyə görə. ' : 'Mütləqdir. '}Şəkil yalnız kamera ilə çəkilir, çəkildiyi yer xəritədə saxlanır.</p>`}
       <button type="button" class="btn ${X.shot ? 'ghost' : 'tonal'}" style="margin-bottom:14px" data-act="shot">${ic('video', 'sm')}${X.shot ? 'Yenidən çək' : 'Qəbzin şəklini çək'}</button>
       <button type="button" class="btn ghost sm" data-act="savetpl">${ic('plus', 'sm')}Şablon kimi saxla</button>`}
       ${E ? `<button class="btn danger" style="margin-top:10px" data-act="del">${hand ? 'Təhvili sil' : 'Xərci sil'}</button>` : ''}`,
@@ -198,7 +199,7 @@ views.expense = X => {
         const amount = parseFloat(val('eamount'));
         if (!(amount > 0)) return toast('Məbləğ daxil edin');
         if (E) { await send('PUT', 'expenses/' + E.id, { category: X.cat, amount, note: val('enote') }); toast('Saxlanıldı'); return back(); }
-        if (!hand && !X.shot && !P().admin) return toast('Əvvəlcə qəbzin şəklini çəkin');
+        if (!hand && !X.shot && !P().admin && !noRcpt(X.cat)) return toast('Əvvəlcə qəbzin şəklini çəkin');
         const r = await send('POST', 'expenses', { client_uuid: X.uuid, category: X.cat, amount, note: val('enote'), ...(hand ? {} : X.shot) }, true);
         haptic(1); if (!r.queued) toast('Yazıldı'); back();
       }),

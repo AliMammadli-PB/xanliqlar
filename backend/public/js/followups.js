@@ -44,25 +44,27 @@ async function fuMenu(c, settings) {
 views.followups = async (_, current) => {
   if (!$('#fulist')) loading('Zəng planı');
   const url = page => `site/customers?view=${FV.view}&limit=50&page=${page}&q=${encodeURIComponent(FV.q)}`;
-  const r = await get(url(1));
+  // eyni siyahı yenilənəndə açılmış səhifələrin hamısı qalır
+  const key = FV.view + '|' + FV.q, n = key === FV.key ? Math.max(1, Math.ceil(FV.rows.length / 50)) : 1;
+  const all = await Promise.all(Array.from({ length: n }, (_, i) => get(url(i + 1)))), r = all[0];
   if (!current()) return;
-  FV.rows = r.customers;
+  FV.key = key; FV.rows = all.flatMap(x => x.customers);
   const bidon = r.settings.bidonFeatures;
   const sub = c => { const f = c.followup; return [phs(c.phone) || 'telefon yoxdur', `bidon ${f.bidons}`, fuStatus(f), f.daysIdle == null ? '' : f.daysIdle + ' gün əməliyyatsız', f.pickup?.note || f.note].filter(Boolean).join(' · '); };
-  const fill = () => { $('#fulist').innerHTML = FV.rows.map(c => lrow(esc(initials(c.name)), c.name, sub(c), `<button type="button" class="tag" data-act="menu" data-arg="${c.id}">Seç</button>`, 'cust', c.id)).join('') || empty('check', 'Siyahı boşdur'); if (FV.rows.length < r.total) $('#fulist').insertAdjacentHTML('beforeend', '<div style="padding-block:10px 4px"><button class="btn ghost sm" data-act="more">Daha çox göstər</button></div>'); focusActions($('#fulist')); };
+  const list = () => (FV.rows.map(c => lrow(esc(initials(c.name)), c.name, sub(c), `<button type="button" class="tag" data-act="menu" data-arg="${c.id}">Seç</button>`, 'cust', c.id)).join('') || empty('check', 'Siyahı boşdur')) + (FV.rows.length < r.total ? '<div style="padding-block:10px 4px"><button class="btn ghost sm" data-act="more">Daha çox göstər</button></div>' : '');
+  const fill = () => { $('#fulist').innerHTML = list(); focusActions($('#fulist')); };
   page({
     title: 'Zəng planı',
     body: `<div class="daysum" style="margin-top:6px"><span>Bu gün əlaqə</span><div class="progress"><i style="width:${Math.min(100, r.todayContacts / Math.max(1, r.dailyLimit) * 100)}%"></i></div><b class="num">${r.todayContacts} / ${r.dailyLimit}</b></div>
       <div class="search">${ic('search', 'sm')}<input id="fuq" placeholder="Ad, telefon və ya ünvan…" value="${esc(FV.q)}"></div>
       <div class="chips">${FU_VIEWS.filter(([k]) => bidon || !['pickup', 'risk'].includes(k)).map(([k, l]) => `<span class="chip ${FV.view === k ? 'on' : ''}" data-act="view" data-arg="${k}">${l}${k === 'pickup' ? ` (${r.pickupCustomers})` : ''}</span>`).join('')}</div>
       <p class="hint num">${r.total} müştəri${FV.view === 'pickup' ? ` · ${r.pickupBidons} bidon` : ''}</p>
-      <div class="card list" id="fulist"></div>`,
+      <div class="card list" id="fulist">${list()}</div>`,
     a: {
       view: v => { FV.view = v; render(); }, cust: id => go('customer', +id), menu: id => fuMenu(FV.rows.find(c => c.id === +id), r.settings),
       more: (_, el) => busy(el, async () => { const n = await get(url(Math.floor(FV.rows.length / 50) + 1)); if (current()) { FV.rows = FV.rows.concat(n.customers); fill(); } }),
     },
   });
-  fill();
   $('#fuq').onchange = e => { FV.q = e.target.value.trim(); e.target.blur(); render(); };
 };
 

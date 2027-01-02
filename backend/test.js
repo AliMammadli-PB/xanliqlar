@@ -120,6 +120,25 @@ const today = new Date(Date.now() + 4 * 3600e3).toISOString().slice(0, 10); // B
   await ok(admin, 'DELETE', `expenses/${rx[0].id}`);
   assert.equal((await call(admin, 'GET', `expenses/${rx[0].id}/photo`)).status, 404);
 
+  // maaş və avansda qəbz tələb olunmur: «qəbz yoxdur» sayılmır
+  await ok(driver, 'POST', 'expenses', { category: 'Maaş', amount: 1 });
+  const mx = (await ok(driver, 'GET', 'cash')).moves.find(x => x.title === 'Maaş'); assert.equal(mx.photo, null);
+  assert.equal((await ok(admin, 'GET', 'receipts')).find(x => x.category === 'Maaş').photo, null); await ok(admin, 'DELETE', 'expenses/' + mx.id);
+  // eyni nömrə ilə iki ayrı müştəri; siyahının limiti; sifarişin qeydi sonradan dəyişir
+  const t1 = await ok(seller, 'POST', 'customers', { name: 'Eyni Nömrə A', phone: '0557770140', address: 'Sınaq 8' }), t2 = await ok(seller, 'POST', 'customers', { name: 'Eyni Nömrə B', phone: '0557770140', address: 'Sınaq 9' });
+  assert.notEqual(t1.id, t2.id); assert.equal((await ok(seller, 'GET', 'customers?q=0557770140')).rows.length, 2); assert.equal((await ok(seller, 'GET', 'customers?q=0557770140&limit=1')).rows.length, 1);
+  const no = await ok(seller, 'POST', 'orders', { customer_id: t2.id, items: [{ product_id: prod.id, qty: 1 }], plan_date: '2024-03-03', note: 'əvvəlki' });
+  await ok(admin, 'PUT', 'orders/' + no.id, { plan_date: '2024-03-04' }); assert.equal((await ok(admin, 'GET', 'orders/' + no.id)).note, 'əvvəlki');
+  await ok(admin, 'PUT', 'orders/' + no.id, { note: ' qapını döy ' }); assert.equal((await ok(admin, 'GET', 'orders/' + no.id)).note, 'qapını döy');
+  await ok(admin, 'PUT', 'orders/' + no.id, { note: '' }); assert.equal((await ok(admin, 'GET', 'orders/' + no.id)).note, null); await ok(admin, 'DELETE', 'orders/' + no.id);
+
+  // bildiriş şəxsidir: sifariş yalnız təyin olunduğu sürücüyə, sürücü dəyişəndə yenisinə keçir; admin və satıcıya başqasının sifarişi gəlmir
+  const noteOrders = async t => (await ok(t, 'GET', 'notifications')).items.filter(i => i.kind === 'order').map(i => i.id), dv2 = (await ok(d2, 'GET', 'bootstrap')).user.id;
+  const nb = await ok(admin, 'POST', 'orders', { customer_id: t1.id, driver_id: drv.id, items: [{ product_id: prod.id, qty: 1 }], plan_date: today });
+  assert((await noteOrders(driver)).includes(nb.id)); assert(!(await noteOrders(d2)).includes(nb.id)); assert.deepEqual(await noteOrders(admin), []); assert.deepEqual(await noteOrders(seller), []);
+  await ok(admin, 'PUT', 'orders/' + nb.id, { driver_id: dv2 }); assert(!(await noteOrders(driver)).includes(nb.id)); assert((await noteOrders(d2)).includes(nb.id));
+  await ok(admin, 'DELETE', 'orders/' + nb.id);
+
   const poll = call(driver, 'GET', 'rtc/poll');
   await new Promise(r => setTimeout(r, 300));
   await ok(seller, 'POST', 'payments', { customer_id: c.id, amount: 1 });

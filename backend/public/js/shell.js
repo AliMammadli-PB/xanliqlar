@@ -1,6 +1,8 @@
 'use strict';
 // ── naviqasiya ──────────────────────────────────────────────────────────────
 let acts = {}, timer = null, renderVersion = 0, pageMotion = null;
+let backTop = null, lastScroll = 0; // geri qayıdanda siyahı qaldığı yerdən açılır
+addEventListener('scroll', () => { lastScroll = Date.now(); }, { capture: true, passive: true });
 const views = {};
 function currentView() { return S.stack[S.stack.length - 1] || { name: S.tab }; }
 function render() {
@@ -20,7 +22,7 @@ function render() {
     acts.retry = render; haptic(2);
   });
 }
-function go(name, arg) { S.stack.push({ name, arg }); history.pushState({}, ''); render(); }
+function go(name, arg) { backTop = null; S.stack.push({ name, arg, top: $('#app .body')?.scrollTop || 0 }); history.pushState({}, ''); render(); }
 window.xanCloseOverlay = () => {
   const open = [...document.querySelectorAll('dialog.sheet[open]')].pop();
   if (open) { open.shut(); return true; }
@@ -45,7 +47,7 @@ function paintSync() {
   if (currentView().name === 'sync' && S.boot && S.token) render();
 }
 function setTab(name) {
-  S.tab = name; S.stack = [];
+  S.tab = name; S.stack = []; backTop = null;
   const nav = $('#app .nav');
   if (nav) updateTabs(nav, false);
   render();
@@ -56,7 +58,7 @@ document.addEventListener('input', e => {
   const v = e.target.value, n = /^-?\d*(\.\d{0,2})?/.exec(v.replace(/,/g, '.').replace(/[^\d.-]/g, ''))[0];
   if (n !== v) e.target.value = n;
 }, true);
-addEventListener('popstate', () => { S.stack.pop(); if (S.token && S.boot) render(); });
+addEventListener('popstate', () => { backTop = S.stack.pop()?.top ?? null; if (S.token && S.boot) render(); });
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
@@ -196,7 +198,8 @@ function page({ title, sub = '', body, foot = '', fab = '', a = {}, pending = fa
   const isSub = S.stack.length > 0, view = currentView();
   const root = $('#app'), key = `${view.name}:${typeof view.arg === 'object' ? view.arg?.id ?? '' : view.arg ?? ''}`;
   const changed = root.dataset.page !== key || root.dataset.pending === 'true';
-  const scroll = !pending && !changed ? (root.querySelector('.body')?.scrollTop || 0) : 0;
+  const scroll = pending ? 0 : backTop ?? (changed ? 0 : root.querySelector('.body')?.scrollTop || 0);
+  if (!pending) backTop = null;
   const scene = sceneFor(root, key, pending);
   root.dataset.page = key; root.dataset.pending = String(pending); root.dataset.depth = S.stack.length; root.dataset.tab = S.tab;
   const content = document.createElement('template');
